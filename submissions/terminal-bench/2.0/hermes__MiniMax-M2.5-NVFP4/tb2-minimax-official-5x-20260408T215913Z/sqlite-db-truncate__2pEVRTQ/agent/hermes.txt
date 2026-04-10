@@ -1,0 +1,441 @@
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I'll help you recover data from the corrupted SQLite database. Let me start by examining the file and attempting recovery.
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /app/trunc.db  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         file /app/trunc.db  0.2s [exit 127]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         xxd /app/trunc.db | head -50  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "
+with open('/app/trunc.db', 'rb') as f:
+    data = f.read()
+    print(f'File size: {len(data)} bytes')
+    print(f'First 100 bytes (hex): {data[:100].hex()}')
+    print(f'First 16 bytes: {data[:16]}')
+"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         sqlite3 /app/trunc.db ".tables"  0.2s [exit 127]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "import sqlite3; print('sqlite3 available')"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "
+import sqlite3
+try:
+    conn = sqlite3.connect('/app/trunc.db')
+    cursor = conn.cursor()
+    cursor.execute(\"SELECT name FROM sqlite_master WHERE type='table'\")
+    print(cursor.fetchall())
+except Exception as e:
+    print(f'Error: {e}')
+"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "
+with open('/app/trunc.db', 'rb') as f:
+    data = f.read()
+
+print(f'Total size: {len(data)} bytes (should be multiple of page size)')
+print()
+
+# Let's try to interpret as a B-tree leaf page (type 0x0d)
+page_type = data[0]
+print(f'Page type: {page_type} (0x0d = 13 = leaf table b-tree page)')
+
+# Offset to first freeblock
+freeblock = int.from_bytes(data[1:3], 'big')
+print(f'First freeblock: {freeblock}')
+
+# Number of cells
+num_cells = int.from_bytes(data[3:5], 'big')
+print(f'Number of cells: {num_cells}')
+
+# Cell content area start
+content_start = int.from_bytes(data[5:7], 'big')
+print(f'Cell content area start: {content_start}')
+
+# Fragmented free bytes
+frag_bytes = data[7]
+print(f'Fragmented free bytes: {frag_bytes}')
+
+print()
+print(f'Cell pointers (at byte 8+):')
+for i in range(num_cells):
+    offset = int.from_bytes(data[8 + i*2: 10 + i*2], 'big')
+    print(f'  Cell {i}: pointer at offset {offset}')
+"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "
+def read_varint(data, offset):
+    '''Read a SQLite varint from data at offset, return (value, new_offset)'''
+    result = 0
+    for i in range(9):
+        byte = data[offset + i]
+        if i < 8:
+            result = (result << 7) | (byte & 0x7f)
+            if byte < 0x80:
+                return result, offset + i + 1
+        else:
+            result = (result << 8) | byte
+            return result, offset + i + 1
+    return result, offset + 9
+
+with open('/app/trunc.db', 'rb') as f:
+    data = f.read()
+
+# Page header
+page_type = data[0]
+num_cells = int.from_bytes(data[3:5], 'big')
+content_start = int.from_bytes(data[5:7], 'big')
+
+# Get cell pointers
+cell_pointers = []
+for i in range(num_cells):
+    offset = int.from_bytes(data[8 + i*2: 10 + i*2], 'big')
+    cell_pointers.append(offset)
+
+print(f'Found {num_cells} cells')
+print()
+
+results = []
+for i, ptr in enumerate(cell_pointers):
+    print(f'--- Cell {i} at offset {ptr} ---')
+    
+    # Read payload length
+    payload_len, next_offset = read_varint(data, ptr)
+    print(f'Payload length: {payload_len}')
+    
+    # Read rowid
+    rowid, next_offset = read_varint(data, next_offset)
+    print(f'Row ID: {rowid}')
+    
+    # Now we need to read the record header
+    # First, header size
+    header_start = next_offset
+    header_size, next_offset = read_varint(data, next_offset)
+    print(f'Header size: {header_size}')
+    
+    # Read column types
+    col_types = []
+    header_end = header_start + header_size
+    while next_offset < header_end:
+        col_type, next_offset = read_varint(data, next_offset)
+        col_types.append(col_type)
+    
+    print(f'Column types: {col_types}')
+    
+    # Now read the actual column data
+    # Type 1 = 8-bit int, 2 = 16-bit int, 3 = 24-bit int, 4 = 32-bit int
+    # Type 5 = 48-bit int, 6 = 64-bit int, 7 = float
+    # Type 8 = 0, 9 = 1
+    # Type 10+ = (type-10)/2 = BLOB size, odd types are text
+    
+    col_values = []
+    for col_type in col_types:
+        if col_type == 0:
+            col_values.append(None)
+        elif col_type == 1:
+            col_values.append(data[next_offset])
+            next_offset += 1
+        elif col_type == 2:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+2], 'big'))
+            next_offset += 2
+        elif col_type == 3:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+3], 'big'))
+            next_offset += 3
+        elif col_type == 4:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+4], 'big'))
+            next_offset += 4
+        elif col_type == 5:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+6], 'big'))
+            next_offset += 6
+        elif col_type == 6:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+8], 'big'))
+            next_offset += 8
+        elif col_type == 7:
+            import struct
+            col_values.append(struct.unpack('>d', data[next_offset:next_offset+8])[0])
+            next_offset += 8
+        elif col_type == 8:
+            col_values.append(0)
+        elif col_type == 9:
+            col_values.append(1)
+        elif col_type >= 12 and col_type % 2 == 0:
+            # Blob
+            blob_len = (col_type - 12) // 2
+            col_values.append(data[next_offset:next_offset+blob_len])
+            next_offset += blob_len
+        elif col_type >= 13:
+            # Text
+            text_len = (col_type - 13) // 2
+            col_values.append(data[next_offset:next_offset+text_len].decode('utf-8'))
+            next_offset += text_len
+        else:
+            col_values.append(f'UNKNOWN_TYPE_{col_type}')
+    
+    print(f'Column values: {col_values}')
+    print()
+    
+    if len(col_values) >= 2:
+        results.append({'word': col_values[0], 'value': col_values[1]})
+
+print('=== Results ===')
+for r in results:
+    print(r)
+"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "
+import json
+
+def read_varint(data, offset):
+    '''Read a SQLite varint from data at offset, return (value, new_offset)'''
+    result = 0
+    for i in range(9):
+        byte = data[offset + i]
+        if i < 8:
+            result = (result << 7) | (byte & 0x7f)
+            if byte < 0x80:
+                return result, offset + i + 1
+        else:
+            result = (result << 8) | byte
+            return result, offset + i + 1
+    return result, offset + 9
+
+with open('/app/trunc.db', 'rb') as f:
+    data = f.read()
+
+# Page header
+page_type = data[0]
+num_cells = int.from_bytes(data[3:5], 'big')
+content_start = int.from_bytes(data[5:7], 'big')
+
+# Get cell pointers
+cell_pointers = []
+for i in range(num_cells):
+    offset = int.from_bytes(data[8 + i*2: 10 + i*2], 'big')
+    cell_pointers.append(offset)
+
+results = []
+for i, ptr in enumerate(cell_pointers):
+    # Read payload length
+    payload_len, next_offset = read_varint(data, ptr)
+    
+    # Read rowid
+    rowid, next_offset = read_varint(data, next_offset)
+    
+    # Now we need to read the record header
+    # First, header size
+    header_start = next_offset
+    header_size, next_offset = read_varint(data, next_offset)
+    
+    # Read column types
+    col_types = []
+    header_end = header_start + header_size
+    while next_offset < header_end:
+        col_type, next_offset = read_varint(data, next_offset)
+        col_types.append(col_type)
+    
+    # Now read the actual column data
+    col_values = []
+    for col_type in col_types:
+        if col_type == 0:
+            col_values.append(None)
+        elif col_type == 1:
+            col_values.append(data[next_offset])
+            next_offset += 1
+        elif col_type == 2:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+2], 'big'))
+            next_offset += 2
+        elif col_type == 3:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+3], 'big'))
+            next_offset += 3
+        elif col_type == 4:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+4], 'big'))
+            next_offset += 4
+        elif col_type == 5:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+6], 'big'))
+            next_offset += 6
+        elif col_type == 6:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+8], 'big'))
+            next_offset += 8
+        elif col_type == 7:
+            import struct
+            col_values.append(struct.unpack('>d', data[next_offset:next_offset+8])[0])
+            next_offset += 8
+        elif col_type == 8:
+            col_values.append(0)
+        elif col_type == 9:
+            col_values.append(1)
+        elif col_type >= 12 and col_type % 2 == 0:
+            # Blob
+            blob_len = (col_type - 12) // 2
+            col_values.append(data[next_offset:next_offset+blob_len])
+            next_offset += blob_len
+        elif col_type >= 13:
+            # Text
+            text_len = (col_type - 13) // 2
+            col_values.append(data[next_offset:next_offset+text_len].decode('utf-8'))
+            next_offset += text_len
+        else:
+            col_values.append(f'UNKNOWN_TYPE_{col_type}')
+    
+    # Correct: column 0 is word, column 1 is value
+    # Based on output, it seems the columns are: None, word, value
+    # So word is col_values[0] when we skip None at index 0
+    # But wait - let me check the types again: [0, 33, 9] means:
+    # type 0 = NULL, type 33 = text (13 + 20 = text of length 20), type 9 = integer 1
+    # So the table has 3 columns: col0=NULL, col1=word, col2=value
+    
+    # Actually wait, looking at [None, 'testword00', 1]:
+    # col 0 = None -> type 0
+    # col 1 = 'testword00' -> type 33 (text of length 20) 
+    # col 2 = 1 -> type 9
+    
+    word = col_values[1]  # second column
+    value = col_values[2]  # third column
+    
+    results.append({'word': word, 'value': value})
+
+print(json.dumps(results, indent=2))
+"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "
+import json
+
+def read_varint(data, offset):
+    result = 0
+    for i in range(9):
+        byte = data[offset + i]
+        if i < 8:
+            result = (result << 7) | (byte & 0x7f)
+            if byte < 0x80:
+                return result, offset + i + 1
+        else:
+            result = (result << 8) | byte
+            return result, offset + i + 1
+    return result, offset + 9
+
+with open('/app/trunc.db', 'rb') as f:
+    data = f.read()
+
+num_cells = int.from_bytes(data[3:5], 'big')
+
+cell_pointers = []
+for i in range(num_cells):
+    offset = int.from_bytes(data[8 + i*2: 10 + i*2], 'big')
+    cell_pointers.append(offset)
+
+results = []
+for i, ptr in enumerate(cell_pointers):
+    payload_len, next_offset = read_varint(data, ptr)
+    rowid, next_offset = read_varint(data, next_offset)
+    
+    header_start = next_offset
+    header_size, next_offset = read_varint(data, next_offset)
+    
+    col_types = []
+    header_end = header_start + header_size
+    while next_offset < header_end:
+        col_type, next_offset = read_varint(data, next_offset)
+        col_types.append(col_type)
+    
+    col_values = []
+    for col_type in col_types:
+        if col_type == 0:
+            col_values.append(None)
+        elif col_type == 1:
+            col_values.append(data[next_offset])
+            next_offset += 1
+        elif col_type == 2:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+2], 'big'))
+            next_offset += 2
+        elif col_type == 3:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+3], 'big'))
+            next_offset += 3
+        elif col_type == 4:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+4], 'big'))
+            next_offset += 4
+        elif col_type == 5:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+6], 'big'))
+            next_offset += 6
+        elif col_type == 6:
+            col_values.append(int.from_bytes(data[next_offset:next_offset+8], 'big'))
+            next_offset += 8
+        elif col_type == 7:
+            import struct
+            col_values.append(struct.unpack('>d', data[next_offset:next_offset+8])[0])
+            next_offset += 8
+        elif col_type == 8:
+            col_values.append(0)
+        elif col_type == 9:
+            col_values.append(1)
+        elif col_type >= 12 and col_type % 2 == 0:
+            blob_len = (col_type - 12) // 2
+            col_values.append(data[next_offset:next_offset+blob_len])
+            next_offset += blob_len
+        elif col_type >= 13:
+            text_len = (col_type - 13) // 2
+            col_values.append(data[next_offset:next_offset+text_len].decode('utf-8'))
+            next_offset += text_len
+    
+    word = col_values[1]
+    value = col_values[2]
+    results.append({'word': word, 'value': value})
+
+with open('/app/recover.json', 'w') as f:
+    json.dump(results, f, indent=2)
+
+print('Saved to /app/recover.json')
+"  0.2s
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      /app/recover.json  0.8s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I've successfully recovered the data from the corrupted SQLite database. The file was truncated and missing the SQLite header, but it still contained a valid B-tree leaf page with 10 rows of data.
+
+I manually parsed the SQLite page structure:
+1. The first byte (0x0d) indicated a leaf table B-tree page
+2. Extracted 10 cell pointers from the page header
+3. Parsed each cell's record format to extract column values
+
+The recovered data has been saved to `/app/recover.json`:
+
+| word | value |
+|------|-------|
+| testword00 | 1 |
+| testword01 | 2 |
+| testword02 | 10 |
+| testword03 | 25 |
+| testword04 | 42 |
+| testword05 | 50 |
+| testword06 | 75 |
+| testword07 | 99 |
+| testword08 | 99.99 |
+| testword09 | 0.5 |
+
+I've successfully recovered the data from the corrupted SQLite database. The file was truncated and missing the SQLite header, but it still contained a valid B-tree leaf page with 10 rows of data.
+
+I manually parsed the SQLite page structure:
+1. The first byte (0x0d) indicated a leaf table B-tree page
+2. Extracted 10 cell pointers from the page header
+3. Parsed each cell's record format to extract column values
+
+The recovered data has been saved to `/app/recover.json`:
+
+| word | value |
+|------|-------|
+| testword00 | 1 |
+| testword01 | 2 |
+| testword02 | 10 |
+| testword03 | 25 |
+| testword04 | 42 |
+| testword05 | 50 |
+| testword06 | 75 |
+| testword07 | 99 |
+| testword08 | 99.99 |
+| testword09 | 0.5 |
+
+All 10 rows have been recovered and saved in the requested JSON format.
+
+session_id: 20260409_165037_4d86ee

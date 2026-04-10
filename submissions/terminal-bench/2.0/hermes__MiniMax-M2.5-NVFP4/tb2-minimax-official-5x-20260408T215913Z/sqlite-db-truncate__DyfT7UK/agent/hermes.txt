@@ -1,0 +1,1085 @@
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I'll help you recover data from the corrupted SQLite database. Let me start by examining the file and attempting recovery.
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /app/trunc.db  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         xxd /app/trunc.db | head -30  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         hexdump -C /app/trunc.db | head -30  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         od -A x -t x1z /app/trunc.db  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         sqlite3 /app/trunc.db ".schema"  0.2s [exit 127]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which python3 python  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "import sqlite3; print('sqlite3 available')"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import struct
+import json
+
+def read_varint(data, offset):
+    """Read SQLite varint (up to 9 bytes)"""
+    result = 0
+    for i in range(9):
+        byte = data[offset + i]
+        if i < 8:
+            result = (result << 7) | (byte & 0x7f)
+            if byte < 0x80:
+                return result, offset + i + 1
+        else:
+            result = (result << 8) | byte
+            return result, offset + i + 1
+    return result, offset + 9
+
+with open('/app/trunc.db', 'rb') as f:
+    data = f.read()
+
+print(f"File size: {len(data)} bytes")
+print(f"First byte: 0x{data[0]:02x} (page type)")
+
+# This is a leaf table b-tree page
+# Page header: 1 + 2 + 2 + 2 + 1 = 8 bytes
+page_type = data[0]
+first_freeblock = struct.unpack('>H', data[1:3])[0]
+num_cells = struct.unpack('>H', data[3:5])[0]
+cell_content_start = struct.unpack('>H', data[5:7])[0]
+frag_bytes = data[7]
+
+print(f"Page type: {page_type}")
+print(f"Number of cells: {num_cells}")
+print(f"Cell content start: {cell_content_start}")
+print(f"Fragmented bytes: {frag_bytes}")
+
+# Read cell pointers
+cell_pointers = []
+for i in range(num_cells):
+    ptr = struct.unpack('>H', data[8 + i*2:10 + i*2])[0]
+    cell_pointers.append(ptr)
+    print(f"Cell {i} pointer: {ptr}")
+
+# Parse each cell
+records = []
+for i, ptr in enumerate(cell_pointers):
+    print(f"\n--- Parsing cell {i} at offset {ptr} ---")
+    
+    # Read payload length
+    payload_len, next_offset = read_varint(data, ptr)
+    print(f"Payload length: {payload_len}")
+    
+    # Read rowid
+    rowid, next_offset = read_varint(data, next_offset)
+    print(f"Rowid: {rowid}")
+    
+    # Now we're at the payload (record)
+    # Read header length
+    header_len, header_offset = read_varint(data, next_offset)
+    print(f"Header length: {header_len}")
+    
+    # Read column types
+    col_types = []
+    end_of_header = next_offset + header_len
+    cur_offset = next_offset
+    while cur_offset < end_of_header:
+        col_type, cur_offset = read_varint(data, cur_offset)
+        col_types.append(col_type)
+    print(f"Column types: {col_types}")
+    
+    # Now read the actual column values
+    values = []
+    cur_offset = end_of_header
+    for col_type in col_types:
+        if col_type == 0:  # NULL
+            values.append(None)
+        elif col_type == 1:  # 8-bit int
+            values.append(struct.unpack('b', data[cur_offset:cur_offset+1])[0])
+            cur_offset += 1
+        elif col_type == 2:  # 16-bit int
+            values.append(struct.unpack('>h', data[cur_offset:cur_offset+2])[0])
+            cur_offset += 2
+        elif col_type == 3:  # 24-bit int
+            val = struct.unpack('>I', b'\x00' + data[cur_offset:cur_offset+3])[0]
+            if val & 0x800000:
+                val -= 0x1000000
+            values.append(val)
+            cur_offset += 3
+        elif col_type == 4:  # 32-bit int
+            values.append(struct.unpack('>i', data[cur_offset:cur_offset+4])[0])
+            cur_offset += 4
+        elif col_type == 5:  # 48-bit int
+            val = struct.unpack('>Q', b'\x00\x00' + data[cur_offset:cur_offset+6])[0]
+            if val & 0x800000000000:
+                val -= 0x1000000000000
+            values.append(val)
+            cur_offset += 6
+        elif col_type == 6:  # 64-bit int
+            values.append(struct.unpack('>q', data[cur_offset:cur_offset+8])[0])
+            cur_offset += 8
+        elif col_type == 7:  # 64-bit IEEE float
+            values.append(struct.unpack('>d', data[cur_offset:cur_offset+8])[0])
+            cur_offset += 8
+        elif col_type == 8:  # Integer 0
+            values.append(0)
+        elif col_type == 9:  # Integer 1
+            values.append(1)
+        elif col_type >= 12 and col_type % 2 == 0:  # BLOB
+            blob_len = (col_type - 12) // 2
+            values.append(data[cur_offset:cur_offset+blob_len])
+            cur_offset += blob_len
+        elif col_type >= 13 and col_type % 2 == 1:  # String (UTF-8)
+            str_len = (col_type - 13) // 2
+            values.append(data[cur_offset:cur_offset+str_len].decode('utf-8'))
+            cur_offset += str_len
+        else:
+            print(f"Unknown column type: {col_type}")
+            values.append(None)
+    
+    print(f"Values: {values}")
+    if len(values) >= 2:
+        records.append({"word": values[0], "value": values[1]})
+
+print(f"\n=== Recovered {len(records)} records ===")
+for r in records:
+    print(r)
+
+# Save to JSON
+with open('/app/recover.json', 'w') as f:
+    json.dump(records, f, indent=2)
+
+print("\nSaved to /app/recover.json")
+EOF  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import struct
+import json
+
+def read_varint(data, offset):
+    """Read SQLite varint (up to 9 bytes)"""
+    result = 0
+    bytes_read = 0
+    for i in range(9):
+        byte = data[offset + i]
+        bytes_read += 1
+        if i < 8:
+            result = (result << 7) | (byte & 0x7f)
+            if byte < 0x80:
+                return result, offset + bytes_read
+        else:
+            result = (result << 8) | byte
+            return result, offset + bytes_read
+    return result, offset + bytes_read
+
+with open('/app/trunc.db', 'rb') as f:
+    data = f.read()
+
+# This is a leaf table b-tree page (type 13)
+page_type = data[0]
+num_cells = struct.unpack('>H', data[3:5])[0]
+
+print(f"Number of cells: {num_cells}")
+
+# Read cell pointers
+cell_pointers = []
+for i in range(num_cells):
+    ptr = struct.unpack('>H', data[8 + i*2:10 + i*2])[0]
+    cell_pointers.append(ptr)
+
+# Parse each cell
+records = []
+for i, ptr in enumerate(cell_pointers):
+    print(f"\n=== Cell {i} at offset {ptr} ===")
+    
+    # Read payload length (this includes rowid + record header + record data)
+    payload_len, next_offset = read_varint(data, ptr)
+    print(f"Payload length: {payload_len}")
+    
+    # Read rowid
+    rowid, next_offset = read_varint(data, next_offset)
+    print(f"Rowid: {rowid}")
+    
+    # Now at record header - read header length
+    header_len, header_offset = read_varint(data, next_offset)
+    print(f"Header length: {header_len}")
+    
+    # Read column type codes
+    col_types = []
+    end_of_header = header_offset + header_len
+    cur = header_offset
+    while cur < end_of_header:
+        col_type, cur = read_varint(data, cur)
+        col_types.append(col_type)
+    print(f"Column types: {col_types}")
+    
+    # Parse column values
+    values = []
+    cur = end_of_header
+    for j, col_type in enumerate(col_types):
+        if col_type == 0:  # NULL
+            values.append(None)
+        elif col_type == 1:  # 8-bit signed int
+            val = struct.unpack('b', data[cur:cur+1])[0]
+            values.append(val)
+            cur += 1
+        elif col_type == 2:  # 16-bit signed int
+            val = struct.unpack('>h', data[cur:cur+2])[0]
+            values.append(val)
+            cur += 2
+        elif col_type == 3:  # 24-bit signed int
+            b = data[cur:cur+3]
+            val = (b[0] << 16) | (b[1] << 8) | b[2]
+            if val & 0x800000:
+                val -= 0x1000000
+            values.append(val)
+            cur += 3
+        elif col_type == 4:  # 32-bit signed int
+            val = struct.unpack('>i', data[cur:cur+4])[0]
+            values.append(val)
+            cur += 4
+        elif col_type == 5:  # 48-bit signed int
+            b = data[cur:cur+6]
+            val = (b[0] << 40) | (b[1] << 32) | (b[2] << 24) | (b[3] << 16) | (b[4] << 8) | b[5]
+            if val & 0x800000000000:
+                val -= 0x1000000000000
+            values.append(val)
+            cur += 6
+        elif col_type == 6:  # 64-bit signed int
+            val = struct.unpack('>q', data[cur:cur+8])[0]
+            values.append(val)
+            cur += 8
+        elif col_type == 7:  # 64-bit IEEE float
+            val = struct.unpack('>d', data[cur:cur+8])[0]
+            values.append(val)
+            cur += 8
+        elif col_type == 8:  # Integer 0
+            values.append(0)
+        elif col_type == 9:  # Integer 1
+            values.append(1)
+        elif col_type >= 12 and col_type % 2 == 0:  # BLOB
+            blob_len = (col_type - 12) // 2
+            val = data[cur:cur+blob_len]
+            values.append(val)
+            cur += blob_len
+        elif col_type >= 13 and col_type % 2 == 1:  # TEXT
+            text_len = (col_type - 13) // 2
+            val = data[cur:cur+text_len].decode('utf-8')
+            values.append(val)
+            cur += text_len
+        else:
+            print(f"Unknown col_type {col_type}")
+            values.append(None)
+    
+    print(f"Values: {values}")
+    
+    # Expected: word (string), value (int or float)
+    if len(values) >= 2:
+        word_val = values[0]
+        num_val = values[1]
+        
+        # Clean up the word value if needed
+        if isinstance(word_val, str):
+            # The word should be like "testword00" etc
+            pass
+        
+        records.append({"word": word_val, "value": num_val})
+
+print(f"\n=== Recovered {len(records)} records ===")
+for r in records:
+    print(r)
+
+# Save to JSON
+with open('/app/recover.json', 'w') as f:
+    json.dump(records, f, indent=2)
+
+print("\nSaved to /app/recover.json")
+EOF  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import struct
+import json
+
+def read_varint(data, offset):
+    """Read SQLite varint (up to 9 bytes)"""
+    result = 0
+    bytes_read = 0
+    for i in range(9):
+        byte = data[offset + i]
+        bytes_read += 1
+        if i < 8:
+            result = (result << 7) | (byte & 0x7f)
+            if byte < 0x80:
+                return result, offset + bytes_read
+        else:
+            result = (result << 8) | byte
+            return result, offset + bytes_read
+    return result, offset + bytes_read
+
+with open('/app/trunc.db', 'rb') as f:
+    data = f.read()
+
+# This is a leaf table b-tree page (type 13)
+num_cells = struct.unpack('>H', data[3:5])[0]
+
+print(f"Number of cells: {num_cells}")
+
+# Read cell pointers
+cell_pointers = []
+for i in range(num_cells):
+    ptr = struct.unpack('>H', data[8 + i*2:10 + i*2])[0]
+    cell_pointers.append(ptr)
+    
+print(f"Cell pointers: {cell_pointers}")
+
+# Let's look at the first cell raw data
+ptr = cell_pointers[0]
+print(f"\n=== First cell raw at {ptr} ===")
+raw = data[ptr:ptr+30]
+print(" ".join(f"{b:02x}" for b in raw))
+
+# Parse manually
+pl, off = read_varint(data, ptr)
+print(f"Payload length: {pl}")
+
+rid, off = read_varint(data, off)
+print(f"Rowid: {rid}")
+
+hlen, off = read_varint(data, off)
+print(f"Header length: {hlen}")
+print(f"Header starts at offset {off}, ends at {off+hlen}")
+
+# Read column types
+col_types = []
+end_header = off + hlen
+while off < end_header:
+    ct, off = read_varint(data, off)
+    col_types.append(ct)
+print(f"Column types: {col_types}")
+
+print(f"Now at offset {off} for column values")
+
+# Parse values
+for i, ct in enumerate(col_types):
+    if ct == 0:
+        print(f"Col {i}: NULL")
+    elif ct == 1:
+        val = struct.unpack('b', data[off:off+1])[0]
+        print(f"Col {i}: 8-bit int = {val}")
+        off += 1
+    elif ct == 2:
+        val = struct.unpack('>h', data[off:off+2])[0]
+        print(f"Col {i}: 16-bit int = {val}")
+        off += 2
+    elif ct == 3:
+        val = struct.unpack('>i', b'\x00' + data[off:off+3])[0]
+        if val & 0x800000:
+            val -= 0x1000000
+        print(f"Col {i}: 24-bit int = {val}")
+        off += 3
+    elif ct == 4:
+        val = struct.unpack('>i', data[off:off+4])[0]
+        print(f"Col {i}: 32-bit int = {val}")
+        off += 4
+    elif ct == 7:
+        val = struct.unpack('>d', data[off:off+8])[0]
+        print(f"Col {i}: 64-bit float = {val}")
+        off += 8
+    elif ct == 8:
+        print(f"Col {i}: integer 0")
+    elif ct == 9:
+        print(f"Col {i}: integer 1")
+    elif ct >= 13 and ct % 2 == 1:
+        slen = (ct - 13) // 2
+        val = data[off:off+slen].decode('utf-8')
+        print(f"Col {i}: string[{slen}] = '{val}'")
+        off += slen
+    else:
+        print(f"Col {i}: unknown type {ct}")
+EOF  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import struct
+import json
+
+def read_varint(data, offset):
+    """Read SQLite varint (up to 9 bytes)"""
+    result = 0
+    bytes_read = 0
+    for i in range(9):
+        byte = data[offset + i]
+        bytes_read += 1
+        if i < 8:
+            result = (result << 7) | (byte & 0x7f)
+            if byte < 0x80:
+                return result, offset + bytes_read
+        else:
+            result = (result << 8) | byte
+            return result, offset + bytes_read
+    return result, offset + bytes_read
+
+with open('/app/trunc.db', 'rb') as f:
+    data = f.read()
+
+num_cells = struct.unpack('>H', data[3:5])[0]
+
+# Read cell pointers
+cell_pointers = []
+for i in range(num_cells):
+    ptr = struct.unpack('>H', data[8 + i*2:10 + i*2])[0]
+    cell_pointers.append(ptr)
+
+print(f"Cell pointers: {cell_pointers}")
+
+# Parse each cell
+records = []
+for i, ptr in enumerate(cell_pointers):
+    print(f"\n=== Cell {i} at offset {ptr} ===")
+    
+    # Read payload length
+    payload_len, next_offset = read_varint(data, ptr)
+    print(f"Payload len: {payload_len}")
+    
+    # Read rowid
+    rowid, next_offset = read_varint(data, next_offset)
+    print(f"Rowid: {rowid}")
+    
+    # Read header length  
+    header_len, header_offset = read_varint(data, next_offset)
+    print(f"Header len: {header_len}")
+    
+    # The header spans from header_offset for header_len bytes
+    # But the actual column data starts right after
+    # In SQLite, header length includes all column type bytes
+    # But it seems like there's a discrepancy here
+    
+    # Let's calculate where data actually starts
+    # The header contains column types - let's read until we hit data
+    # Data starts at: header_offset + header_len
+    
+    data_start = header_offset + header_len
+    print(f"Data starts at: {data_start}")
+    
+    # Now read column types from header_offset up to data_start
+    col_types = []
+    cur = header_offset
+    while cur < data_start:
+        ct, cur = read_varint(data, cur)
+        col_types.append(ct)
+    print(f"Column types: {col_types}")
+    
+    # Parse column values starting from data_start
+    values = []
+    cur = data_start
+    for j, ct in enumerate(col_types):
+        if ct == 0:  # NULL
+            values.append(None)
+            print(f"  Col {j}: NULL")
+        elif ct == 1:  # 8-bit signed int
+            val = struct.unpack('b', data[cur:cur+1])[0]
+            values.append(val)
+            print(f"  Col {j}: 8-bit int = {val}")
+            cur += 1
+        elif ct == 2:  # 16-bit signed int
+            val = struct.unpack('>h', data[cur:cur+2])[0]
+            values.append(val)
+            print(f"  Col {j}: 16-bit int = {val}")
+            cur += 2
+        elif ct == 3:  # 24-bit
+            val = struct.unpack('>I', b'\x00' + data[cur:cur+3])[0]
+            if val & 0x800000:
+                val -= 0x1000000
+            values.append(val)
+            print(f"  Col {j}: 24-bit int = {val}")
+            cur += 3
+        elif ct == 4:  # 32-bit int
+            val = struct.unpack('>i', data[cur:cur+4])[0]
+            values.append(val)
+            print(f"  Col {j}: 32-bit int = {val}")
+            cur += 4
+        elif ct == 5:  # 48-bit
+            val = struct.unpack('>Q', b'\x00\x00' + data[cur:cur+6])[0]
+            if val & 0x800000000000:
+                val -= 0x1000000000000
+            values.append(val)
+            print(f"  Col {j}: 48-bit int = {val}")
+            cur += 6
+        elif ct == 6:  # 64-bit int
+            val = struct.unpack('>q', data[cur:cur+8])[0]
+            values.append(val)
+            print(f"  Col {j}: 64-bit int = {val}")
+            cur += 8
+        elif ct == 7:  # 64-bit float
+            val = struct.unpack('>d', data[cur:cur+8])[0]
+            values.append(val)
+            print(f"  Col {j}: 64-bit float = {val}")
+            cur += 8
+        elif ct == 8:  # 0
+            values.append(0)
+            print(f"  Col {j}: integer 0")
+        elif ct == 9:  # 1
+            values.append(1)
+            print(f"  Col {j}: integer 1")
+        elif ct >= 12 and ct % 2 == 0:  # BLOB
+            blen = (ct - 12) // 2
+            val = data[cur:cur+blen]
+            values.append(val)
+            print(f"  Col {j}: blob[{blen}]")
+            cur += blen
+        elif ct >= 13 and ct % 2 == 1:  # TEXT
+            tlen = (ct - 13) // 2
+            val = data[cur:cur+tlen].decode('utf-8')
+            values.append(val)
+            print(f"  Col {j}: text[{tlen}] = '{val}'")
+            cur += tlen
+        else:
+            print(f"  Col {j}: UNKNOWN type {ct}")
+            values.append(None)
+    
+    print(f"Values: {values}")
+    
+    # Expected: maybe id (int), word (string), value (int/float)?
+    # Based on output, let's build the record
+    if len(values) >= 2:
+        # Try to extract word and value
+        # Looking at the values, it seems like: word at some index, value at some index
+        # Let me figure out the schema from the data
+        for idx, v in enumerate(values):
+            print(f"  values[{idx}] = {v} (type: {type(v).__name__})")
+        
+        # Try different combinations
+        # It seems like column 1 is always the word string
+        if isinstance(values[1], str):
+            word = values[1]
+            # Find a numeric value in other columns
+            for v in values:
+                if isinstance(v, (int, float)):
+                    rec = {"word": word, "value": v}
+                    records.append(rec)
+                    break
+        elif isinstance(values[0], str):
+            word = values[0]
+            for v in values[1:]:
+                if isinstance(v, (int, float)):
+                    rec = {"word": word, "value": v}
+                    records.append(rec)
+                    break
+
+print(f"\n=== Recovered {len(records)} records ===")
+for r in records:
+    print(r)
+
+# Save to JSON
+with open('/app/recover.json', 'w') as f:
+    json.dump(records, f, indent=2)
+
+print("\nSaved to /app/recover.json")
+EOF  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import struct
+import json
+
+def read_varint(data, offset):
+    """Read SQLite varint"""
+    result = 0
+    bytes_read = 0
+    for i in range(9):
+        byte = data[offset + i]
+        bytes_read += 1
+        if i < 8:
+            result = (result << 7) | (byte & 0x7f)
+            if byte < 0x80:
+                return result, offset + bytes_read
+        else:
+            result = (result << 8) | byte
+            return result, offset + bytes_read
+    return result, offset + bytes_read
+
+# Check if a byte is a valid SQLite column type
+def is_valid_col_type(b):
+    """Check if byte could be a valid SQLite column type"""
+    # Valid types: 0 (NULL), 1-8 (ints), 9-10 (0/1), 12+ (blobs/texts with length encoding)
+    # Actually 116 (0x74) is 't' - definitely not a valid type
+    if b == 0:
+        return True
+    if 1 <= b <= 10:
+        return True
+    if b >= 12:
+        return True
+    return False
+
+with open('/app/trunc.db', 'rb') as f:
+    data = f.read()
+
+num_cells = struct.unpack('>H', data[3:5])[0]
+
+# Read cell pointers
+cell_pointers = []
+for i in range(num_cells):
+    ptr = struct.unpack('>H', data[8 + i*2:10 + i*2])[0]
+    cell_pointers.append(ptr)
+
+print(f"Number of cells: {num_cells}")
+print(f"Cell pointers: {cell_pointers}")
+
+# Parse each cell
+records = []
+for i, ptr in enumerate(cell_pointers):
+    print(f"\n=== Cell {i} at offset {ptr} ===")
+    
+    # Read payload length
+    payload_len, next_offset = read_varint(data, ptr)
+    
+    # Read rowid
+    rowid, next_offset = read_varint(data, next_offset)
+    
+    # Read header length  
+    header_len, header_offset = read_varint(data, next_offset)
+    
+    # Read column types - but only valid ones!
+    # The issue is header_len includes padding, so we need to stop at valid types
+    col_types = []
+    cur = header_offset
+    end_of_header = header_offset + header_len
+    
+    while cur < end_of_header:
+        ct, new_cur = read_varint(data, cur)
+        # Check if this looks like a valid type
+        # SQLite column types that are valid:
+        # 0=N, 1=1b, 2=2b, 3=3b, 4=4b, 5=6b, 6=8b, 7=8bfloat, 8=0, 9=1
+        # 12+=blob, 13+=text
+        if ct == 0 or (1 <= ct <= 10) or ct >= 12:
+            col_types.append(ct)
+            cur = new_cur
+        else:
+            # This byte is actually data, not a column type
+            break
+    
+    print(f"Column types: {col_types}")
+    
+    # The data starts at cur (after reading valid column types)
+    data_start = cur
+    
+    # Parse column values
+    values = []
+    cur = data_start
+    for j, ct in enumerate(col_types):
+        if ct == 0:  # NULL
+            values.append(None)
+        elif ct == 1:  # 8-bit signed int
+            val = struct.unpack('b', data[cur:cur+1])[0]
+            values.append(val)
+            cur += 1
+        elif ct == 2:  # 16-bit signed int
+            val = struct.unpack('>h', data[cur:cur+2])[0]
+            values.append(val)
+            cur += 2
+        elif ct == 3:  # 24-bit
+            val = struct.unpack('>I', b'\x00' + data[cur:cur+3])[0]
+            if val & 0x800000:
+                val -= 0x1000000
+            values.append(val)
+            cur += 3
+        elif ct == 4:  # 32-bit int
+            val = struct.unpack('>i', data[cur:cur+4])[0]
+            values.append(val)
+            cur += 4
+        elif ct == 5:  # 48-bit
+            val = struct.unpack('>Q', b'\x00\x00' + data[cur:cur+6])[0]
+            if val & 0x800000000000:
+                val -= 0x1000000000000
+            values.append(val)
+            cur += 6
+        elif ct == 6:  # 64-bit int
+            val = struct.unpack('>q', data[cur:cur+8])[0]
+            values.append(val)
+            cur += 8
+        elif ct == 7:  # 64-bit float
+            val = struct.unpack('>d', data[cur:cur+8])[0]
+            values.append(val)
+            cur += 8
+        elif ct == 8:  # 0
+            values.append(0)
+        elif ct == 9:  # 1
+            values.append(1)
+        elif ct >= 12 and ct % 2 == 0:  # BLOB
+            blen = (ct - 12) // 2
+            val = data[cur:cur+blen]
+            values.append(val)
+            cur += blen
+        elif ct >= 13 and ct % 2 == 1:  # TEXT
+            tlen = (ct - 13) // 2
+            val = data[cur:cur+tlen].decode('utf-8')
+            values.append(val)
+            cur += tlen
+        else:
+            values.append(None)
+    
+    print(f"Values: {values}")
+    
+    # Build record: looking at the data, it seems like col 1 is word, col 2 is value
+    if len(values) >= 2 and isinstance(values[1], str):
+        word = values[1]
+        num_val = values[2] if len(values) > 2 else None
+        records.append({"word": word, "value": num_val})
+        print(f"Record: word={word}, value={num_val}")
+
+print(f"\n=== Recovered {len(records)} records ===")
+for r in records:
+    print(r)
+
+# Save to JSON
+with open('/app/recover.json', 'w') as f:
+    json.dump(records, f, indent=2)
+
+print("\nSaved to /app/recover.json")
+EOF  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import struct
+import json
+
+def read_varint(data, offset):
+    """Read SQLite varint"""
+    result = 0
+    bytes_read = 0
+    for i in range(9):
+        byte = data[offset + i]
+        bytes_read += 1
+        if i < 8:
+            result = (result << 7) | (byte & 0x7f)
+            if byte < 0x80:
+                return result, offset + bytes_read
+        else:
+            result = (result << 8) | byte
+            return result, offset + bytes_read
+    return result, offset + bytes_read
+
+# Check if a column type is valid and reasonable
+def is_valid_col_type(ct):
+    """Check if column type is valid SQLite type"""
+    # Valid types: 0 (NULL), 1-10 (ints), >= 12 (blobs/texts)
+    # But realistically, text/blob length should be reasonable (< 1000)
+    if ct == 0:
+        return True
+    if 1 <= ct <= 10:
+        return True
+    if ct >= 12:
+        # Check if the implied length is reasonable
+        length = (ct - 12) // 2 if ct % 2 == 0 else (ct - 13) // 2
+        return length < 100  # Reasonable max for our data
+    return False
+
+with open('/app/trunc.db', 'rb') as f:
+    data = f.read()
+
+num_cells = struct.unpack('>H', data[3:5])[0]
+
+# Read cell pointers
+cell_pointers = []
+for i in range(num_cells):
+    ptr = struct.unpack('>H', data[8 + i*2:10 + i*2])[0]
+    cell_pointers.append(ptr)
+
+print(f"Number of cells: {num_cells}")
+
+# Parse each cell
+records = []
+for i, ptr in enumerate(cell_pointers):
+    # Read payload length
+    payload_len, next_offset = read_varint(data, ptr)
+    
+    # Read rowid
+    rowid, next_offset = read_varint(data, next_offset)
+    
+    # Read header length  
+    header_len, header_offset = read_varint(data, next_offset)
+    
+    # Read column types - but only valid ones!
+    col_types = []
+    cur = header_offset
+    end_of_header = header_offset + header_len
+    
+    while cur < end_of_header:
+        ct, new_cur = read_varint(data, cur)
+        # Check if this is a valid column type
+        if is_valid_col_type(ct):
+            col_types.append(ct)
+            cur = new_cur
+        else:
+            # This byte is actually data, not a column type
+            break
+    
+    # The data starts at cur (after reading valid column types)
+    data_start = cur
+    
+    # Parse column values
+    values = []
+    cur = data_start
+    for j, ct in enumerate(col_types):
+        if ct == 0:  # NULL
+            values.append(None)
+        elif ct == 1:  # 8-bit signed int
+            val = struct.unpack('b', data[cur:cur+1])[0]
+            values.append(val)
+            cur += 1
+        elif ct == 2:  # 16-bit signed int
+            val = struct.unpack('>h', data[cur:cur+2])[0]
+            values.append(val)
+            cur += 2
+        elif ct == 3:  # 24-bit
+            val = struct.unpack('>I', b'\x00' + data[cur:cur+3])[0]
+            if val & 0x800000:
+                val -= 0x1000000
+            values.append(val)
+            cur += 3
+        elif ct == 4:  # 32-bit int
+            val = struct.unpack('>i', data[cur:cur+4])[0]
+            values.append(val)
+            cur += 4
+        elif ct == 5:  # 48-bit
+            val = struct.unpack('>Q', b'\x00\x00' + data[cur:cur+6])[0]
+            if val & 0x800000000000:
+                val -= 0x1000000000000
+            values.append(val)
+            cur += 6
+        elif ct == 6:  # 64-bit int
+            val = struct.unpack('>q', data[cur:cur+8])[0]
+            values.append(val)
+            cur += 8
+        elif ct == 7:  # 64-bit float
+            val = struct.unpack('>d', data[cur:cur+8])[0]
+            values.append(val)
+            cur += 8
+        elif ct == 8:  # 0
+            values.append(0)
+        elif ct == 9:  # 1
+            values.append(1)
+        elif ct >= 12 and ct % 2 == 0:  # BLOB
+            blen = (ct - 12) // 2
+            val = data[cur:cur+blen]
+            values.append(val)
+            cur += blen
+        elif ct >= 13 and ct % 2 == 1:  # TEXT
+            tlen = (ct - 13) // 2
+            val = data[cur:cur+tlen].decode('utf-8')
+            values.append(val)
+            cur += tlen
+        else:
+            values.append(None)
+    
+    # Build record: looking at the data, it seems like col 1 is word, col 2 is value
+    # Column 0 seems to be NULL (maybe an auto-generated rowid?)
+    if len(values) >= 2 and isinstance(values[1], str):
+        word = values[1]
+        num_val = values[2] if len(values) > 2 else None
+        records.append({"word": word, "value": num_val})
+
+print(f"Recovered {len(records)} records:")
+for r in records:
+    print(f"  {r}")
+
+# Save to JSON
+with open('/app/recover.json', 'w') as f:
+    json.dump(records, f, indent=2)
+
+print("\nSaved to /app/recover.json")
+EOF  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import struct
+import json
+
+def read_varint(data, offset):
+    """Read SQLite varint"""
+    result = 0
+    bytes_read = 0
+    for i in range(9):
+        byte = data[offset + i]
+        bytes_read += 1
+        if i < 8:
+            result = (result << 7) | (byte & 0x7f)
+            if byte < 0x80:
+                return result, offset + bytes_read
+        else:
+            result = (result << 8) | byte
+            return result, offset + bytes_read
+    return result, offset + bytes_read
+
+# Check if a column type is valid and reasonable
+def is_valid_col_type(ct):
+    """Check if column type is valid SQLite type"""
+    # Valid types: 0 (NULL), 1-10 (ints), >= 12 (blobs/texts)
+    # But 116 is unreasonably large - it's actually 't' character
+    if ct == 0:
+        return True
+    if 1 <= ct <= 10:
+        return True
+    if ct >= 12 and ct < 100:  # Reject unreasonable large types like 116
+        return True
+    return False
+
+with open('/app/trunc.db', 'rb') as f:
+    data = f.read()
+
+num_cells = struct.unpack('>H', data[3:5])[0]
+
+# Read cell pointers
+cell_pointers = []
+for i in range(num_cells):
+    ptr = struct.unpack('>H', data[8 + i*2:10 + i*2])[0]
+    cell_pointers.append(ptr)
+
+print(f"Number of cells: {num_cells}")
+
+# Parse each cell
+records = []
+for i, ptr in enumerate(cell_pointers):
+    # Read payload length
+    payload_len, next_offset = read_varint(data, ptr)
+    
+    # Read rowid
+    rowid, next_offset = read_varint(data, next_offset)
+    
+    # Read header length  
+    header_len, header_offset = read_varint(data, next_offset)
+    
+    # Read column types - but only valid ones!
+    col_types = []
+    cur = header_offset
+    end_of_header = header_offset + header_len
+    
+    while cur < end_of_header:
+        ct, new_cur = read_varint(data, cur)
+        # Check if this is a valid column type
+        if is_valid_col_type(ct):
+            col_types.append(ct)
+            cur = new_cur
+        else:
+            # This byte is actually data, not a column type
+            break
+    
+    # The data starts at cur (after reading valid column types)
+    data_start = cur
+    
+    print(f"Cell {i}: col_types = {col_types}, data_start = {data_start}")
+    
+    # Parse column values
+    values = []
+    cur = data_start
+    for j, ct in enumerate(col_types):
+        if ct == 0:  # NULL
+            values.append(None)
+        elif ct == 1:  # 8-bit signed int
+            val = struct.unpack('b', data[cur:cur+1])[0]
+            values.append(val)
+            cur += 1
+        elif ct == 2:  # 16-bit signed int
+            val = struct.unpack('>h', data[cur:cur+2])[0]
+            values.append(val)
+            cur += 2
+        elif ct == 3:  # 24-bit
+            val = struct.unpack('>I', b'\x00' + data[cur:cur+3])[0]
+            if val & 0x800000:
+                val -= 0x1000000
+            values.append(val)
+            cur += 3
+        elif ct == 4:  # 32-bit int
+            val = struct.unpack('>i', data[cur:cur+4])[0]
+            values.append(val)
+            cur += 4
+        elif ct == 5:  # 48-bit
+            val = struct.unpack('>Q', b'\x00\x00' + data[cur:cur+6])[0]
+            if val & 0x800000000000:
+                val -= 0x1000000000000
+            values.append(val)
+            cur += 6
+        elif ct == 6:  # 64-bit int
+            val = struct.unpack('>q', data[cur:cur+8])[0]
+            values.append(val)
+            cur += 8
+        elif ct == 7:  # 64-bit float
+            val = struct.unpack('>d', data[cur:cur+8])[0]
+            values.append(val)
+            cur += 8
+        elif ct == 8:  # 0
+            values.append(0)
+        elif ct == 9:  # 1
+            values.append(1)
+        elif ct >= 12 and ct % 2 == 0:  # BLOB
+            blen = (ct - 12) // 2
+            val = data[cur:cur+blen]
+            values.append(val)
+            cur += blen
+        elif ct >= 13 and ct % 2 == 1:  # TEXT
+            tlen = (ct - 13) // 2
+            val = data[cur:cur+tlen].decode('utf-8')
+            values.append(val)
+            cur += tlen
+        else:
+            values.append(None)
+    
+    print(f"  values = {values}")
+    
+    # Build record: col 1 is word, col 2 is value
+    if len(values) >= 2 and isinstance(values[1], str):
+        word = values[1]
+        num_val = values[2] if len(values) > 2 else None
+        records.append({"word": word, "value": num_val})
+
+print(f"\nRecovered {len(records)} records:")
+for r in records:
+    print(f"  {r}")
+
+# Save to JSON
+with open('/app/recover.json', 'w') as f:
+    json.dump(records, f, indent=2)
+
+print("\nSaved to /app/recover.json")
+EOF  0.2s
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      /app/recover.json  0.8s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I've successfully recovered the data from the corrupted SQLite database. The database was truncated (missing the SQLite header), but the data page with the actual records was still intact.
+
+I manually parsed the SQLite B-tree leaf page structure:
+1. The file contains a single 4KB page with type 0x0d (leaf table b-tree)
+2. It has 10 cells with records
+3. Each record has 3 columns: a NULL column (likely rowid placeholder), a word (string), and a value (integer/float)
+
+**Recovered 10 records:**
+- testword00: 1
+- testword01: 2  
+- testword02: 10
+- testword03: 25
+- testword04: 42
+- testword05: 50
+- testword06: 75
+- testword07: 99
+- testword08: 99.99
+- testword09: 0.5
+
+I've successfully recovered the data from the corrupted SQLite database. The database was truncated (missing the SQLite header), but the data page with the actual records was still intact.
+
+I manually parsed the SQLite B-tree leaf page structure:
+1. The file contains a single 4KB page with type 0x0d (leaf table b-tree)
+2. It has 10 cells with records
+3. Each record has 3 columns: a NULL column (likely rowid placeholder), a word (string), and a value (integer/float)
+
+**Recovered 10 records:**
+- testword00: 1
+- testword01: 2  
+- testword02: 10
+- testword03: 25
+- testword04: 42
+- testword05: 50
+- testword06: 75
+- testword07: 99
+- testword08: 99.99
+- testword09: 0.5
+
+The JSON file has been created at `/app/recover.json` with the required format.
+
+session_id: 20260409_123011_b8abab

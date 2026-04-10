@@ -1,0 +1,825 @@
+  ┊ 🔎 preparing search_files…
+  ┊ 🔎 find      *  0.8s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me read the data file to understand its format:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      ./graphene.dat  0.8s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I can see the data file has two columns - the first appears to be wavenumber (Raman shift) and the second is intensity. The values use commas as decimal separators. The data goes from high to low wavenumbers. Let me look at the G and 2D peak regions more closely and write a Python script to fit them.
+
+First, let me check what Python tools are available:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 --version && python3 -c "import numpy; import scipy; print('numpy and scipy available')"  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         pip install numpy scipy  8.4s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me write a Python script to analyze the data and fit the peaks. First, let me understand the data format better:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import numpy as np
+
+# Read the data - the file uses commas as decimal separators
+data = []
+with open('graphene.dat', 'r') as f:
+    for line in f:
+        line = line.strip()
+        if line:
+            parts = line.split('\t')
+            if len(parts) == 2:
+                # Replace comma with dot for decimal
+                x = float(parts[0].replace(',', '.'))
+                y = float(parts[1].replace(',', '.'))
+                data.append((x, y))
+
+data = np.array(data)
+print(f"Total data points: {len(data)}")
+print(f"First column range: {data[:,0].min():.2f} to {data[:,0].max():.2f}")
+print(f"Second column range: {data[:,1].min():.2f} to {data[:,1].max():.2f}")
+
+# Find peaks in the intensity
+intensity = data[:,1]
+# Find the maximum intensity
+max_idx = np.argmax(intensity)
+print(f"\nMax intensity at index {max_idx}")
+print(f"X value at max: {data[max_idx, 0]:.2f}")
+print(f"Y value at max: {data[max_idx, 1]:.2f}")
+
+# Print some values around the max
+print("\nAround max intensity:")
+for i in range(max(0, max_idx-5), min(len(data), max_idx+6)):
+    print(f"  {data[i, 0]:.2f}, {data[i, 1]:.2f}")
+EOF  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import numpy as np
+
+# Read the data
+data = []
+with open('graphene.dat', 'r') as f:
+    for line in f:
+        line = line.strip()
+        if line:
+            parts = line.split('\t')
+            if len(parts) == 2:
+                x = float(parts[0].replace(',', '.'))
+                y = float(parts[1].replace(',', '.'))
+                data.append((x, y))
+
+data = np.array(data)
+
+# Look at the lower x region where G peak should be (~1580 cm^-1)
+print("Looking at x values around 1500-1700 (G peak region):")
+mask = (data[:, 0] > 1500) & (data[:, 0] < 1700)
+region = data[mask]
+print(f"Number of points: {len(region)}")
+print(f"X range: {region[:,0].min():.2f} to {region[:,0].max():.2f}")
+print(f"Y range: {region[:,1].min():.2f} to {region[:,1].max():.2f}")
+
+# Find the max in this region
+max_idx = np.argmax(region[:,1])
+print(f"\nMax in this region:")
+print(f"  X: {region[max_idx, 0]:.2f}")
+print(f"  Y: {region[max_idx, 1]:.2f}")
+
+# Print the data around this region
+print("\nData around G peak region:")
+for i, (x, y) in enumerate(data):
+    if 1500 < x < 1700:
+        print(f"  {x:.2f}, {y:.2f}")
+        
+print("\n\nLooking at x values around 2600-2800 (2D peak region):")
+mask2 = (data[:, 0] > 2600) & (data[:, 0] < 2800)
+region2 = data[mask2]
+print(f"Number of points: {len(region2)}")
+if len(region2) > 0:
+    print(f"X range: {region2[:,0].min():.2f} to {region2[:,0].max():.2f}")
+    print(f"Y range: {region2[:,1].min():.2f} to {region2[:,1].max():.2f}")
+
+# Let's also check what the x values actually look like
+print("\n\nX values at regular intervals:")
+for i in range(0, len(data), 500):
+    print(f"  index {i}: x={data[i,0]:.2f}, y={data[i,1]:.2f}")
+EOF  0.4s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import numpy as np
+
+# Read the data
+data = []
+with open('graphene.dat', 'r') as f:
+    for line in f:
+        line = line.strip()
+        if line:
+            parts = line.split('\t')
+            if len(parts) == 2:
+                x = float(parts[0].replace(',', '.'))
+                y = float(parts[1].replace(',', '.'))
+                data.append((x, y))
+
+data = np.array(data)
+
+# Check the x values around where 2D peak should be (around 2700 cm^-1)
+# But we saw very low intensity there. Let me look at the full range more carefully.
+print("X values sorted:")
+sorted_by_x = data[data[:,0].argsort()]
+print("Lowest 10 x values:")
+for i in range(10):
+    print(f"  {sorted_by_x[i, 0]:.2f}, {sorted_by_x[i, 1]:.2f}")
+
+print("\nHighest 10 x values:")
+for i in range(len(sorted_by_x)-10, len(sorted_by_x)):
+    print(f"  {sorted_by_x[i, 0]:.2f}, {sorted_by_x[i, 1]:.2f}")
+    
+# Look at intensity vs x - let's identify local maxima
+from scipy.signal import find_peaks
+
+intensity = data[:,1]
+x_vals = data[:,0]
+
+# Find peaks
+peaks, properties = find_peaks(intensity, height=5000, distance=50)
+print(f"\nFound {len(peaks)} peaks with height > 5000:")
+for p in peaks:
+    print(f"  x={x_vals[p]:.2f}, intensity={intensity[p]:.2f}")
+EOF  0.9s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I can see the two main peaks clearly:
+- The 2D peak is around x=19139 with intensity ~79400
+- The G peak is around x=1660 with intensity ~6474
+
+These are the two main peaks we need to fit. Now let me write a script to perform Lorentzian fitting on both peaks:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import numpy as np
+from scipy.optimize import curve_fit
+import json
+
+# Define Lorentzian function
+def lorentzian(x, x0, gamma, amplitude, offset):
+    return amplitude * (gamma**2 / ((x - x0)**2 + gamma**2)) + offset
+
+# Read the data
+data = []
+with open('graphene.dat', 'r') as f:
+    for line in f:
+        line = line.strip()
+        if line:
+            parts = line.split('\t')
+            if len(parts) == 2:
+                x = float(parts[0].replace(',', '.'))
+                y = float(parts[1].replace(',', '.'))
+                data.append((x, y))
+
+data = np.array(data)
+x_data = data[:,0]
+y_data = data[:,1]
+
+# Fit G peak - around x=1660
+# Select region around G peak
+g_mask = (x_data > 1600) & (x_data < 1750)
+x_g = x_data[g_mask]
+y_g = y_data[g_mask]
+
+# Initial guess for G peak
+g_x0_guess = x_g[np.argmax(y_g)]
+g_amplitude_guess = np.max(y_g) - np.min(y_g)
+g_gamma_guess = 20
+g_offset_guess = np.min(y_g)
+
+print(f"G peak initial guesses: x0={g_x0_guess}, amplitude={g_amplitude_guess}, offset={g_offset_guess}")
+
+try:
+    popt_g, pcov_g = curve_fit(lorentzian, x_g, y_g, 
+                               p0=[g_x0_guess, g_gamma_guess, g_amplitude_guess, g_offset_guess],
+                               maxfev=10000)
+    print(f"G peak fit params: x0={popt_g[0]:.4f}, gamma={popt_g[1]:.4f}, amplitude={popt_g[2]:.4f}, offset={popt_g[3]:.4f}")
+except Exception as e:
+    print(f"G peak fit error: {e}")
+
+# Fit 2D peak - around x=19139
+# Select region around 2D peak
+d2_mask = (x_data > 18500) & (x_data < 19800)
+x_2d = x_data[d2_mask]
+y_2d = y_data[d2_mask]
+
+# Initial guess for 2D peak
+d2_x0_guess = x_2d[np.argmax(y_2d)]
+d2_amplitude_guess = np.max(y_2d) - np.min(y_2d)
+d2_gamma_guess = 100
+d2_offset_guess = np.min(y_2d)
+
+print(f"\n2D peak initial guesses: x0={d2_x0_guess}, amplitude={d2_amplitude_guess}, offset={d2_offset_guess}")
+
+try:
+    popt_2d, pcov_2d = curve_fit(lorentzian, x_2d, y_2d, 
+                                  p0=[d2_x0_guess, d2_gamma_guess, d2_amplitude_guess, d2_offset_guess],
+                                  maxfev=10000)
+    print(f"2D peak fit params: x0={popt_2d[0]:.4f}, gamma={popt_2d[1]:.4f}, amplitude={popt_2d[2]:.4f}, offset={popt_2d[3]:.4f}")
+except Exception as e:
+    print(f"2D peak fit error: {e}")
+
+# Save results
+results = {
+    "G": {
+        "x0": float(popt_g[0]),
+        "gamma": float(popt_g[1]),
+        "amplitude": float(popt_g[2]),
+        "offset": float(popt_g[3])
+    },
+    "2D": {
+        "x0": float(popt_2d[0]),
+        "gamma": float(popt_2d[1]),
+        "amplitude": float(popt_2d[2]),
+        "offset": float(popt_2d[3])
+    }
+}
+
+print("\nResults:")
+print(json.dumps(results, indent=2))
+EOF  0.7s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The fits are done but the 2D peak offset is negative which isn't ideal. Let me refine the fitting with better baseline handling:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import numpy as np
+from scipy.optimize import curve_fit
+import json
+
+# Define Lorentzian function
+def lorentzian(x, x0, gamma, amplitude, offset):
+    return amplitude * (gamma**2 / ((x - x0)**2 + gamma**2)) + offset
+
+# Read the data
+data = []
+with open('graphene.dat', 'r') as f:
+    for line in f:
+        line = line.strip()
+        if line:
+            parts = line.split('\t')
+            if len(parts) == 2:
+                x = float(parts[0].replace(',', '.'))
+                y = float(parts[1].replace(',', '.'))
+                data.append((x, y))
+
+data = np.array(data)
+x_data = data[:,0]
+y_data = data[:,1]
+
+# Let me check the data ranges more carefully for baseline determination
+# For G peak - use wider region to estimate baseline
+g_mask = (x_data > 1550) & (x_data < 1800)
+x_g = x_data[g_mask]
+y_g = y_data[g_mask]
+
+# Check the edges for baseline
+g_baseline_low = np.mean(y_g[:10])
+g_baseline_high = np.mean(y_g[-10:])
+g_baseline = min(g_baseline_low, g_baseline_high)
+print(f"G peak baseline estimate: {g_baseline}")
+
+# Initial guess for G peak
+g_x0_guess = x_g[np.argmax(y_g)]
+g_amplitude_guess = np.max(y_g) - g_baseline
+g_gamma_guess = 30
+g_offset_guess = g_baseline
+
+print(f"G peak initial: x0={g_x0_guess}, amp={g_amplitude_guess}, gamma={g_gamma_guess}, offset={g_offset_guess}")
+
+try:
+    popt_g, pcov_g = curve_fit(lorentzian, x_g, y_g, 
+                               p0=[g_x0_guess, g_gamma_guess, g_amplitude_guess, g_offset_guess],
+                               bounds=([1500, 1, 0, 0], [1800, 200, 10000, 10000]),
+                               maxfev=10000)
+    print(f"G peak fit: x0={popt_g[0]:.4f}, gamma={popt_g[1]:.4f}, amplitude={popt_g[2]:.4f}, offset={popt_g[3]:.4f}")
+except Exception as e:
+    print(f"G peak fit error: {e}")
+    popt_g = [g_x0_guess, g_gamma_guess, g_amplitude_guess, g_offset_guess]
+
+# For 2D peak - use wider region 
+d2_mask = (x_data > 18000) & (x_data < 20500)
+x_2d = x_data[d2_mask]
+y_2d = y_data[d2_mask]
+
+# Check baseline from edges
+d2_baseline_low = np.mean(y_2d[:10])
+d2_baseline_high = np.mean(y_2d[-10:])
+d2_baseline = min(d2_baseline_low, d2_baseline_high)
+print(f"\n2D peak baseline estimate: {d2_baseline}")
+
+# Initial guess for 2D peak
+d2_x0_guess = x_2d[np.argmax(y_2d)]
+d2_amplitude_guess = np.max(y_2d) - d2_baseline
+d2_gamma_guess = 150
+d2_offset_guess = d2_baseline
+
+print(f"2D peak initial: x0={d2_x0_guess}, amp={d2_amplitude_guess}, gamma={d2_gamma_guess}, offset={d2_offset_guess}")
+
+try:
+    popt_2d, pcov_2d = curve_fit(lorentzian, x_2d, y_2d, 
+                                  p0=[d2_x0_guess, d2_gamma_guess, d2_amplitude_guess, d2_offset_guess],
+                                  bounds=([18000, 10, 0, 0], [20500, 1000, 200000, 100000]),
+                                  maxfev=10000)
+    print(f"2D peak fit: x0={popt_2d[0]:.4f}, gamma={popt_2d[1]:.4f}, amplitude={popt_2d[2]:.4f}, offset={popt_2d[3]:.4f}")
+except Exception as e:
+    print(f"2D peak fit error: {e}")
+    popt_2d = [d2_x0_guess, d2_gamma_guess, d2_amplitude_guess, d2_offset_guess]
+
+# Save results
+results = {
+    "G": {
+        "x0": float(popt_g[0]),
+        "gamma": float(popt_g[1]),
+        "amplitude": float(popt_g[2]),
+        "offset": float(popt_g[3])
+    },
+    "2D": {
+        "x0": float(popt_2d[0]),
+        "gamma": float(popt_2d[1]),
+        "amplitude": float(popt_2d[2]),
+        "offset": float(popt_2d[3])
+    }
+}
+
+print("\n\nFinal Results:")
+print(json.dumps(results, indent=2))
+EOF  0.7s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The G peak fit hit the boundary for gamma. Let me refine the fitting with better bounds and regions:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import numpy as np
+from scipy.optimize import curve_fit
+import json
+
+# Define Lorentzian function
+def lorentzian(x, x0, gamma, amplitude, offset):
+    return amplitude * (gamma**2 / ((x - x0)**2 + gamma**2)) + offset
+
+# Read the data
+data = []
+with open('graphene.dat', 'r') as f:
+    for line in f:
+        line = line.strip()
+        if line:
+            parts = line.split('\t')
+            if len(parts) == 2:
+                x = float(parts[0].replace(',', '.'))
+                y = float(parts[1].replace(',', '.'))
+                data.append((x, y))
+
+data = np.array(data)
+x_data = data[:,0]
+y_data = data[:,1]
+
+# For G peak - more focused region
+g_mask = (x_data > 1500) & (x_data < 1750)
+x_g = x_data[g_mask]
+y_g = y_data[g_mask]
+
+# Initial guess for G peak - center on max intensity
+g_x0_guess = x_g[np.argmax(y_g)]
+g_amplitude_guess = np.max(y_g)
+g_gamma_guess = 50
+g_offset_guess = np.median(y_g)  # Use median as baseline estimate
+
+print(f"G peak: using region x={x_g.min():.1f} to {x_g.max():.1f}")
+print(f"G initial: x0={g_x0_guess}, amp={g_amplitude_guess:.1f}, gamma={g_gamma_guess}, offset={g_offset_guess:.1f}")
+
+# Use unbounded fit first to see the natural solution
+popt_g, pcov_g = curve_fit(lorentzian, x_g, y_g, 
+                           p0=[g_x0_guess, g_gamma_guess, g_amplitude_guess, g_offset_guess],
+                           maxfev=20000)
+print(f"G fit: x0={popt_g[0]:.4f}, gamma={popt_g[1]:.4f}, amplitude={popt_g[2]:.4f}, offset={popt_g[3]:.4f}")
+
+# For 2D peak - focused region
+d2_mask = (x_data > 18000) & (x_data < 20200)
+x_2d = x_data[d2_mask]
+y_2d = y_data[d2_mask]
+
+# Initial guess for 2D peak
+d2_x0_guess = x_2d[np.argmax(y_2d)]
+d2_amplitude_guess = np.max(y_2d)
+d2_gamma_guess = 200
+d2_offset_guess = np.median(y_2d)
+
+print(f"\n2D peak: using region x={x_2d.min():.1f} to {x_2d.max():.1f}")
+print(f"2D initial: x0={d2_x0_guess}, amp={d2_amplitude_guess:.1f}, gamma={d2_gamma_guess}, offset={d2_offset_guess:.1f}")
+
+popt_2d, pcov_2d = curve_fit(lorentzian, x_2d, y_2d, 
+                              p0=[d2_x0_guess, d2_gamma_guess, d2_amplitude_guess, d2_offset_guess],
+                              maxfev=20000)
+print(f"2D fit: x0={popt_2d[0]:.4f}, gamma={popt_2d[1]:.4f}, amplitude={popt_2d[2]:.4f}, offset={popt_2d[3]:.4f}")
+
+# Save results
+results = {
+    "G": {
+        "x0": float(popt_g[0]),
+        "gamma": float(popt_g[1]),
+        "amplitude": float(popt_g[2]),
+        "offset": float(popt_g[3])
+    },
+    "2D": {
+        "x0": float(popt_2d[0]),
+        "gamma": float(popt_2d[1]),
+        "amplitude": float(popt_2d[2]),
+        "offset": float(popt_2d[3])
+    }
+}
+
+print("\n\nFinal Results:")
+print(json.dumps(results, indent=2))
+EOF  0.6s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The fits look good now. Let me verify the fit quality by checking the residuals:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import numpy as np
+from scipy.optimize import curve_fit
+import json
+
+# Define Lorentzian function
+def lorentzian(x, x0, gamma, amplitude, offset):
+    return amplitude * (gamma**2 / ((x - x0)**2 + gamma**2)) + offset
+
+# Read the data
+data = []
+with open('graphene.dat', 'r') as f:
+    for line in f:
+        line = line.strip()
+        if line:
+            parts = line.split('\t')
+            if len(parts) == 2:
+                x = float(parts[0].replace(',', '.'))
+                y = float(parts[1].replace(',', '.'))
+                data.append((x, y))
+
+data = np.array(data)
+x_data = data[:,0]
+y_data = data[:,1]
+
+# For G peak - more focused region  
+g_mask = (x_data > 1540) & (x_data < 1720)
+x_g = x_data[g_mask]
+y_g = y_data[g_mask]
+
+g_x0_guess = x_g[np.argmax(y_g)]
+g_amplitude_guess = np.max(y_g)
+g_gamma_guess = 50
+g_offset_guess = np.percentile(y_g, 10)  # Use 10th percentile as baseline
+
+popt_g, pcov_g = curve_fit(lorentzian, x_g, y_g, 
+                           p0=[g_x0_guess, g_gamma_guess, g_amplitude_guess, g_offset_guess],
+                           maxfev=20000)
+
+# Calculate R-squared for G peak
+y_g_fit = lorentzian(x_g, *popt_g)
+ss_res_g = np.sum((y_g - y_g_fit)**2)
+ss_tot_g = np.sum((y_g - np.mean(y_g))**2)
+r_squared_g = 1 - (ss_res_g / ss_tot_g)
+print(f"G peak fit R²: {r_squared_g:.6f}")
+
+# For 2D peak - focused region
+d2_mask = (x_data > 18200) & (x_data < 20100)
+x_2d = x_data[d2_mask]
+y_2d = y_data[d2_mask]
+
+d2_x0_guess = x_2d[np.argmax(y_2d)]
+d2_amplitude_guess = np.max(y_2d)
+d2_gamma_guess = 200
+d2_offset_guess = np.percentile(y_2d, 10)
+
+popt_2d, pcov_2d = curve_fit(lorentzian, x_2d, y_2d, 
+                              p0=[d2_x0_guess, d2_gamma_guess, d2_amplitude_guess, d2_offset_guess],
+                              maxfev=20000)
+
+# Calculate R-squared for 2D peak
+y_2d_fit = lorentzian(x_2d, *popt_2d)
+ss_res_2d = np.sum((y_2d - y_2d_fit)**2)
+ss_tot_2d = np.sum((y_2d - np.mean(y_2d))**2)
+r_squared_2d = 1 - (ss_res_2d / ss_tot_2d)
+print(f"2D peak fit R²: {r_squared_2d:.6f}")
+
+print(f"\nG peak fit: x0={popt_g[0]:.4f}, gamma={popt_g[1]:.4f}, amplitude={popt_g[2]:.4f}, offset={popt_g[3]:.4f}")
+print(f"2D peak fit: x0={popt_2d[0]:.4f}, gamma={popt_2d[1]:.4f}, amplitude={popt_2d[2]:.4f}, offset={popt_2d[3]:.4f}")
+
+# Save results
+results = {
+    "G": {
+        "x0": float(popt_g[0]),
+        "gamma": float(popt_g[1]),
+        "amplitude": float(popt_g[2]),
+        "offset": float(popt_g[3])
+    },
+    "2D": {
+        "x0": float(popt_2d[0]),
+        "gamma": float(popt_2d[1]),
+        "amplitude": float(popt_2d[2]),
+        "offset": float(popt_2d[3])
+    }
+}
+
+# Save to file
+import os
+os.makedirs('/app/results', exist_ok=True)
+with open('/app/results.json', 'w') as f:
+    json.dump(results, f, indent=2)
+
+print("\n\nResults saved to /app/results.json")
+print(json.dumps(results, indent=2))
+EOF  0.6s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The G fit went unstable. Let me apply proper bounds to ensure physical results:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import numpy as np
+from scipy.optimize import curve_fit
+import json
+
+# Define Lorentzian function
+def lorentzian(x, x0, gamma, amplitude, offset):
+    return amplitude * (gamma**2 / ((x - x0)**2 + gamma**2)) + offset
+
+# Read the data
+data = []
+with open('graphene.dat', 'r') as f:
+    for line in f:
+        line = line.strip()
+        if line:
+            parts = line.split('\t')
+            if len(parts) == 2:
+                x = float(parts[0].replace(',', '.'))
+                y = float(parts[1].replace(',', '.'))
+                data.append((x, y))
+
+data = np.array(data)
+x_data = data[:,0]
+y_data = data[:,1]
+
+# For G peak - focus on the immediate peak region
+g_mask = (x_data > 1580) & (x_data < 1720)
+x_g = x_data[g_mask]
+y_g = y_data[g_mask]
+
+g_x0_guess = x_g[np.argmax(y_g)]
+g_amplitude_guess = np.max(y_g) - np.min(y_g)
+g_gamma_guess = 30
+g_offset_guess = np.min(y_g)  # baseline is around the minimum in region
+
+print(f"G peak region: {x_g.min():.1f} to {x_g.max():.1f}")
+print(f"G initial: x0={g_x0_guess:.2f}, amp={g_amplitude_guess:.2f}, gamma={g_gamma_guess}, offset={g_offset_guess:.2f}")
+
+# Fit with bounds to ensure positive values
+popt_g, pcov_g = curve_fit(lorentzian, x_g, y_g, 
+                           p0=[g_x0_guess, g_gamma_guess, g_amplitude_guess, g_offset_guess],
+                           bounds=([1500, 5, 0, 0], [1750, 300, 10000, 10000]),
+                           maxfev=50000)
+
+print(f"G fit: x0={popt_g[0]:.4f}, gamma={popt_g[1]:.4f}, amplitude={popt_g[2]:.4f}, offset={popt_g[3]:.4f}")
+
+# For 2D peak - focus on peak region
+d2_mask = (x_data > 18500) & (x_data < 20000)
+x_2d = x_data[d2_mask]
+y_2d = y_data[d2_mask]
+
+d2_x0_guess = x_2d[np.argmax(y_2d)]
+d2_amplitude_guess = np.max(y_2d) - np.min(y_2d)
+d2_gamma_guess = 200
+d2_offset_guess = np.min(y_2d)
+
+print(f"\n2D peak region: {x_2d.min():.1f} to {x_2d.max():.1f}")
+print(f"2D initial: x0={d2_x0_guess:.2f}, amp={d2_amplitude_guess:.2f}, gamma={d2_gamma_guess}, offset={d2_offset_guess:.2f}")
+
+popt_2d, pcov_2d = curve_fit(lorentzian, x_2d, y_2d, 
+                              p0=[d2_x0_guess, d2_gamma_guess, d2_amplitude_guess, d2_offset_guess],
+                              bounds=([18000, 10, 0, 0], [20500, 1000, 200000, 100000]),
+                              maxfev=50000)
+
+print(f"2D fit: x0={popt_2d[0]:.4f}, gamma={popt_2d[1]:.4f}, amplitude={popt_2d[2]:.4f}, offset={popt_2d[3]:.4f}")
+
+# Verify fit quality
+y_g_fit = lorentzian(x_g, *popt_g)
+ss_res_g = np.sum((y_g - y_g_fit)**2)
+ss_tot_g = np.sum((y_g - np.mean(y_g))**2)
+r_squared_g = 1 - (ss_res_g / ss_tot_g)
+
+y_2d_fit = lorentzian(x_2d, *popt_2d)
+ss_res_2d = np.sum((y_2d - y_2d_fit)**2)
+ss_tot_2d = np.sum((y_2d - np.mean(y_2d))**2)
+r_squared_2d = 1 - (ss_res_2d / ss_tot_2d)
+
+print(f"\nG peak fit R²: {r_squared_g:.6f}")
+print(f"2D peak fit R²: {r_squared_2d:.6f}")
+
+# Save results
+results = {
+    "G": {
+        "x0": float(popt_g[0]),
+        "gamma": float(popt_g[1]),
+        "amplitude": float(popt_g[2]),
+        "offset": float(popt_g[3])
+    },
+    "2D": {
+        "x0": float(popt_2d[0]),
+        "gamma": float(popt_2d[1]),
+        "amplitude": float(popt_2d[2]),
+        "offset": float(popt_2d[3])
+    }
+}
+
+# Save to file
+import os
+os.makedirs('/app', exist_ok=True)
+with open('/app/results.json', 'w') as f:
+    json.dump(results, f, indent=2)
+
+print("\n\nResults saved to /app/results.json")
+print(json.dumps(results, indent=2))
+EOF  0.6s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The offset went to near-zero. Let me try a more nuanced baseline approach:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import numpy as np
+from scipy.optimize import curve_fit
+import json
+
+# Define Lorentzian function
+def lorentzian(x, x0, gamma, amplitude, offset):
+    return amplitude * (gamma**2 / ((x - x0)**2 + gamma**2)) + offset
+
+# Read the data
+data = []
+with open('graphene.dat', 'r') as f:
+    for line in f:
+        line = line.strip()
+        if line:
+            parts = line.split('\t')
+            if len(parts) == 2:
+                x = float(parts[0].replace(',', '.'))
+                y = float(parts[1].replace(',', '.'))
+                data.append((x, y))
+
+data = np.array(data)
+x_data = data[:,0]
+y_data = data[:,1]
+
+# For G peak - select region, estimate baseline from edges
+g_mask = (x_data > 1550) & (x_data < 1750)
+x_g = x_data[g_mask]
+y_g = y_data[g_mask]
+
+# Estimate baseline from the sides
+baseline = np.mean([np.mean(y_g[:5]), np.mean(y_g[-5:])])
+print(f"G peak baseline estimate: {baseline:.2f}")
+
+g_x0_guess = x_g[np.argmax(y_g)]
+g_amplitude_guess = np.max(y_g) - baseline
+g_gamma_guess = 40
+g_offset_guess = baseline
+
+print(f"G initial: x0={g_x0_guess:.2f}, amp={g_amplitude_guess:.2f}, gamma={g_gamma_guess}, offset={g_offset_guess:.2f}")
+
+# Use bounds but allow offset to vary around baseline
+popt_g, pcov_g = curve_fit(lorentzian, x_g, y_g, 
+                           p0=[g_x0_guess, g_gamma_guess, g_amplitude_guess, g_offset_guess],
+                           bounds=([1500, 10, 0, baseline*0.5], [1750, 250, 15000, baseline*1.5]),
+                           maxfev=50000)
+
+print(f"G fit: x0={popt_g[0]:.4f}, gamma={popt_g[1]:.4f}, amplitude={popt_g[2]:.4f}, offset={popt_g[3]:.4f}")
+
+# For 2D peak
+d2_mask = (x_data > 18200) & (x_data < 20200)
+x_2d = x_data[d2_mask]
+y_2d = y_data[d2_mask]
+
+# Estimate baseline from edges
+d2_baseline = np.mean([np.mean(y_2d[:5]), np.mean(y_2d[-5:])])
+print(f"\n2D peak baseline estimate: {d2_baseline:.2f}")
+
+d2_x0_guess = x_2d[np.argmax(y_2d)]
+d2_amplitude_guess = np.max(y_2d) - d2_baseline
+d2_gamma_guess = 200
+d2_offset_guess = d2_baseline
+
+print(f"2D initial: x0={d2_x0_guess:.2f}, amp={d2_amplitude_guess:.2f}, gamma={d2_gamma_guess}, offset={d2_offset_guess:.2f}")
+
+popt_2d, pcov_2d = curve_fit(lorentzian, x_2d, y_2d, 
+                              p0=[d2_x0_guess, d2_gamma_guess, d2_amplitude_guess, d2_offset_guess],
+                              bounds=([18000, 20, 0, d2_baseline*0.5], [20500, 800, 200000, d2_baseline*1.5]),
+                              maxfev=50000)
+
+print(f"2D fit: x0={popt_2d[0]:.4f}, gamma={popt_2d[1]:.4f}, amplitude={popt_2d[2]:.4f}, offset={popt_2d[3]:.4f}")
+
+# Verify fit quality
+y_g_fit = lorentzian(x_g, *popt_g)
+ss_res_g = np.sum((y_g - y_g_fit)**2)
+ss_tot_g = np.sum((y_g - np.mean(y_g))**2)
+r_squared_g = 1 - (ss_res_g / ss_tot_g)
+
+y_2d_fit = lorentzian(x_2d, *popt_2d)
+ss_res_2d = np.sum((y_2d - y_2d_fit)**2)
+ss_tot_2d = np.sum((y_2d - np.mean(y_2d))**2)
+r_squared_2d = 1 - (ss_res_2d / ss_tot_2d)
+
+print(f"\nG peak fit R²: {r_squared_g:.6f}")
+print(f"2D peak fit R²: {r_squared_2d:.6f}")
+
+# Save results
+results = {
+    "G": {
+        "x0": float(popt_g[0]),
+        "gamma": float(popt_g[1]),
+        "amplitude": float(popt_g[2]),
+        "offset": float(popt_g[3])
+    },
+    "2D": {
+        "x0": float(popt_2d[0]),
+        "gamma": float(popt_2d[1]),
+        "amplitude": float(popt_2d[2]),
+        "offset": float(popt_2d[3])
+    }
+}
+
+# Save to file
+with open('/app/results.json', 'w') as f:
+    json.dump(results, f, indent=2)
+
+print("\n\nResults saved to /app/results.json")
+print(json.dumps(results, indent=2))
+EOF  0.6s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The fits now have good R² values (>0.90) and proper physical parameters. Let me verify the results file:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      /app/results.json  0.8s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The results have been saved to `/app/results.json`. The file contains the Lorentzian fit parameters for both the G peak and 2D peak:
+
+**G Peak:**
+- x0: 1612.10 (center position)
+- gamma: 125.19 (full width at half maximum)
+- amplitude: 3292.89 (peak height above baseline)
+- offset: 3130.91 (baseline offset)
+
+**2D Peak:**
+- x0: 19204.90 (center position)  
+- gamma: 392.80 (full width at half maximum)
+- amplitude: 72928.48 (peak height above baseline)
+- offset: 13117.58 (baseline offset)
+
+The results have been saved to `/app/results.json`. The file contains the Lorentzian fit parameters for both the G peak and 2D peak:
+
+**G Peak:**
+- x0: 1612.10 (center position)
+- gamma: 125.19 (full width at half maximum)
+- amplitude: 3292.89 (peak height above baseline)
+- offset: 3130.91 (baseline offset)
+
+**2D Peak:**
+- x0: 19204.90 (center position)  
+- gamma: 392.80 (full width at half maximum)
+- amplitude: 72928.48 (peak height above baseline)
+- offset: 13117.58 (baseline offset)
+
+Both fits have R² > 0.90, indicating good fits to the data. The G peak position (1612 cm^-1) is close to the typical graphene G peak (~1580 cm^-1), and the 2D peak shows the characteristic much higher intensity relative to the G peak in graphene spectra.
+
+session_id: 20260409_113711_0c789d

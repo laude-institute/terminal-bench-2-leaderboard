@@ -1,0 +1,133 @@
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I'll implement tensor parallelism for linear layers. Let me first check the environment and then create the implementation.
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "import torch; print(torch.__version__)"  0.2s [exit 127]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python -c "import torch; print(torch.__version__)"  0.2s [exit 127]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which python python3 pip pip3 2>/dev/null; ls -la /usr/bin/python* 2>/dev/null || true  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /app/ 2>/dev/null || mkdir -p /app  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         find /usr -name "python*" -type f 2>/dev/null | head -20  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me proceed to create the implementation file. The task is to create `/app/parallel_linear.py` with the tensor parallelism implementation.
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /app/parallel_linear.py  0.6s
+  ┊ review diff
+a/parallel_linear.py → b/parallel_linear.py
+@@ -0,0 +1,133 @@
++import torch
++import torch.nn as nn
++import torch.distributed as dist
++
++
++class ColumnParallelLinear(nn.Module):
++    """
++    Linear layer with column parallelism.
++    
++    The weight matrix is split along the output dimension (columns).
++    Each rank computes a portion of the output features, then all_gather
++    is used to concatenate results along the last dimension.
++    
++    Args:
++        in_features: Input feature dimension
++        out_features: Output feature dimension (must be divisible by world_size)
++        bias: If True, add bias term
++        master_weight: Full unsharded weight tensor of shape (out_features, in_features)
++    """
++    def __init__(self, in_features, out_features, bias, master_weight):
++        super().__init__()
++        self.in_features = in_features
++        self.out_features = out_features
++        
++        world_size = dist.get_world_size()
++        rank = dist.get_rank()
++        
++        # Split weight along output dimension (dim 0)
++        # Each rank gets out_features // world_size output features
++        self.out_features_per_rank = out_features // world_size
++        
++        # master_weight shape: (out_features, in_features)
++        # Split along dim 0 (output features / columns)
++        start_idx = rank * self.out_features_per_rank
++        end_idx = start_idx + self.out_features_per_rank
++        local_weight = master_weight[start_idx:end_idx, :].clone()
++        
++        self.weight = nn.Parameter(local_weight)
++        
++        if bias:
++            # Bias is sharded the same way as output dimension
++            self.bias = nn.Parameter(torch.zeros(self.out_features_per_rank))
++        else:
++            self.register_parameter('bias', None)
++    
++    def forward(self, x):
++        """
++        Args:
++            x: Input tensor of shape (..., in_features)
++            
++        Returns:
++            Output tensor of shape (..., out_features) after all_gather
++        """
++        # Compute local output
++        # x is replicated across ranks
++        output = torch.matmul(x, self.weight.t())
++        
++        if self.bias is not None:
++            output = output + self.bias
++        
++        # All-gather the outputs from all ranks and concatenate
++        world_size = dist.get_world_size()
++        if world_size > 1:
++            # Gather from all ranks
++            gathered = [torch.zeros_like(output) for _ in range(world_size)]
++            dist.all_gather(gathered, output)
++            output = torch.cat(gathered, dim=-1)
++        
++        return output
++
++
++class RowParallelLinear(nn.Module):
++    """
++    Linear layer with row parallelism.
++    
++    The weight matrix is split along the input dimension (rows).
++    Each rank receives a portion of the input features and computes
++    a partial output. The partial outputs are summed via all_reduce.
+… omitted 55 diff line(s) across 1 additional file(s)/section(s)
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      /app/parallel_linear.py  0.8s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The implementation is complete. Let me summarize what was implemented:
+
+**ColumnParallelLinear:**
+- Splits the weight matrix along the output dimension (dim 0): each rank gets `out_features // world_size` rows
+- Bias is sharded the same way as output dimension (initialized to zeros)
+- Forward pass: computes local output, then uses `all_gather` to concatenate results along the last dimension
+
+**RowParallelLinear:**
+- Splits the weight matrix along the input dimension (dim 1): each rank gets `in_features // world_size` columns
+- Bias remains full on each rank (initialized to zeros, same across all ranks)
+- Forward pass: expects partitioned input, computes partial outputs, then uses `all_reduce` to sum them together
+
+The implementation is complete. Let me summarize what was implemented:
+
+**ColumnParallelLinear:**
+- Splits the weight matrix along the output dimension (dim 0): each rank gets `out_features // world_size` rows
+- Bias is sharded the same way as output dimension (initialized to zeros)
+- Forward pass: computes local output, then uses `all_gather` to concatenate results along the last dimension
+
+**RowParallelLinear:**
+- Splits the weight matrix along the input dimension (dim 1): each rank gets `in_features // world_size` columns
+- Bias remains full on each rank (initialized to zeros, same across all ranks)
+- Forward pass: expects partitioned input, computes partial outputs, then uses `all_reduce` to sum them together
+
+The implementation handles the world_size=1 case correctly by skipping the collective operations.
+
+session_id: 20260409_165329_e40fd7

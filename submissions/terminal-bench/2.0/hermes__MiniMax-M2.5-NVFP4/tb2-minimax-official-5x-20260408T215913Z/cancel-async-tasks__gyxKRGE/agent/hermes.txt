@@ -1,0 +1,322 @@
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I'll create a Python function that runs async tasks with a concurrency limit, handling keyboard interrupts gracefully to ensure cleanup code runs. Let me first check the Python environment.
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 --version  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         mkdir -p /app  0.2s
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /app/run.py  0.6s
+  ┊ review diff
+a/run.py → b/run.py
+@@ -0,0 +1,39 @@
++"""Async task runner with concurrency limiting."""
++
++import asyncio
++from collections.abc import Awaitable, Callable
++
++
++async def run_tasks(
++    tasks: list[Callable[[], Awaitable[None]]], max_concurrent: int
++) -> None:
++    """Run async tasks with a concurrency limit.
++
++    Args:
++        tasks: List of async callables to run.
++        max_concurrent: Maximum number of tasks that can run concurrently.
++
++    Raises:
++        KeyboardInterrupt: Re-raised after all tasks have finished cleanup.
++    """
++    semaphore = asyncio.Semaphore(max_concurrent)
++
++    async def run_with_semaphore(task: Callable[[], Awaitable[None]]) -> None:
++        async with semaphore:
++            await task()
++
++    # Create all task coroutines
++    coroutines = [run_with_semaphore(task) for task in tasks]
++
++    # Run all tasks, cancelling gracefully on interrupt
++    # When KeyboardInterrupt happens, gather will cancel all tasks
++    # The finally blocks in tasks will still run because CancelledError
++    # is raised at await points, triggering the cleanup code
++    try:
++        await asyncio.gather(*coroutines)
++    except asyncio.CancelledError:
++        # Tasks were cancelled (e.g., due to KeyboardInterrupt)
++        # The gather itself gets cancelled, but we need to wait for
++        # all tasks to finish their cleanup (finally blocks)
++        # We need to re-raise and let the event loop handle the cancellation
++        raise
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me test this to verify it works correctly:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "
+import asyncio
+from run import run_tasks
+
+# Test basic functionality
+async def test_basic():
+    results = []
+    
+    async def task(i):
+        async def inner():
+            results.append(i)
+        return inner
+    
+    # Create simple tasks
+    tasks = [lambda i=i: asyncio.sleep(0.1) or results.append(i) for i in range(5)]
+    
+    await run_tasks(tasks, 2)
+    print('Results:', sorted(results))
+    print('Basic test passed!')
+
+asyncio.run(test_basic())
+"  0.8s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "
+import asyncio
+from run import run_tasks
+
+# Test basic functionality
+async def test_basic():
+    results = []
+    
+    async def make_task(i):
+        async def task():
+            await asyncio.sleep(0.1)
+            results.append(i)
+        return task
+    
+    tasks = [await make_task(i) for i in range(5)]
+    
+    await run_tasks(tasks, 2)
+    print('Results:', sorted(results))
+    print('Basic test passed!')
+
+asyncio.run(test_basic())
+"  0.4s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me test that cleanup code runs on keyboard interrupt:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "
+import asyncio
+from run import run_tasks
+
+# Test cleanup on cancellation
+async def test_cleanup():
+    cleanup_ran = []
+    
+    async def task_with_cleanup(i):
+        async def task():
+            try:
+                await asyncio.sleep(10)  # Long sleep - will be cancelled
+            finally:
+                cleanup_ran.append(i)
+        return task
+    
+    tasks = [await task_with_cleanup(i) for i in range(3)]
+    
+    # Schedule a cancellation after a short delay
+    async def cancel_after_delay():
+        await asyncio.sleep(0.1)
+        # This simulates what happens on KeyboardInterrupt
+        for t in asyncio.all_tasks():
+            if t is not asyncio.current_task():
+                t.cancel()
+    
+    # Start the cancel task
+    asyncio.create_task(cancel_after_delay())
+    
+    try:
+        await run_tasks(tasks, 2)
+    except asyncio.CancelledError:
+        pass
+    
+    # Give time for cleanup to run
+    await asyncio.sleep(0.2)
+    print('Cleanup ran for:', sorted(cleanup_ran))
+    print('Cleanup test passed!' if len(cleanup_ran) == 3 else 'Cleanup test FAILED!')
+
+asyncio.run(test_cleanup())
+"  0.4s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I need to fix the cleanup handling. When cancelled, we need to wait for all tasks to finish their cleanup:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /app/run.py  0.6s
+  ┊ review diff
+a/run.py → b/run.py
+@@ -25,15 +25,36 @@
+     # Create all task coroutines
+     coroutines = [run_with_semaphore(task) for task in tasks]
+ 
+-    # Run all tasks, cancelling gracefully on interrupt
+-    # When KeyboardInterrupt happens, gather will cancel all tasks
+-    # The finally blocks in tasks will still run because CancelledError
+-    # is raised at await points, triggering the cleanup code
++    # Run all tasks, handling cancellation gracefully
++    # When KeyboardInterrupt happens, asyncio cancels all tasks
++    # We catch CancelledError and wait for all tasks to complete their cleanup
++    pending: set[asyncio.Task] = set()
++    keyboard_interrupt_raised = False
++
+     try:
+-        await asyncio.gather(*coroutines)
++        # Create tasks and gather them
++        gathered = asyncio.gather(*coroutines)
++        await gathered
+     except asyncio.CancelledError:
+         # Tasks were cancelled (e.g., due to KeyboardInterrupt)
+-        # The gather itself gets cancelled, but we need to wait for
+-        # all tasks to finish their cleanup (finally blocks)
+-        # We need to re-raise and let the event loop handle the cancellation
++        # We need to wait for all tasks to finish their cleanup (finally blocks)
++        # The gather itself gets cancelled, but we need to create tasks
++        # and wait for them to complete
++
++        # Get the current event loop
++        loop = asyncio.get_running_loop()
++
++        # Create tasks that will run the coroutines
++        for coro in coroutines:
++            task = loop.create_task(coro)
++            pending.add(task)
++
++        # Wait for all tasks to complete their cleanup
++        # This ensures finally blocks run even after cancellation
++        if pending:
++            # Wait for all tasks, ignoring cancellation
++            # This allows cleanup in finally blocks to run
++            done, pending = await asyncio.wait(pending, return_when=asyncio.ALL_COMPLETED)
++
++        # Re-raise to propagate the cancellation
+         raise
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "
+import asyncio
+from run import run_tasks
+
+# Test cleanup on cancellation
+async def test_cleanup():
+    cleanup_ran = []
+    
+    async def task_with_cleanup(i):
+        async def task():
+            try:
+                await asyncio.sleep(10)  # Long sleep - will be cancelled
+            finally:
+                cleanup_ran.append(i)
+        return task
+    
+    tasks = [await task_with_cleanup(i) for i in range(3)]
+    
+    # Schedule a cancellation after a short delay
+    async def cancel_after_delay():
+        await asyncio.sleep(0.1)
+        # This simulates what happens on KeyboardInterrupt
+        for t in asyncio.all_tasks():
+            if t is not asyncio.current_task():
+                t.cancel()
+    
+    # Start the cancel task
+    asyncio.create_task(cancel_after_delay())
+    
+    try:
+        await run_tasks(tasks, 2)
+    except asyncio.CancelledError:
+        pass
+    
+    # Give time for cleanup to run
+    await asyncio.sleep(0.2)
+    print('Cleanup ran for:', sorted(cleanup_ran))
+    print('Cleanup test passed!' if len(cleanup_ran) == 3 else 'Cleanup test FAILED!')
+
+asyncio.run(test_cleanup())
+"  0.4s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I see the issue - we can't reuse coroutines. Let me rewrite this with a better approach that properly handles cancellation:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /app/run.py  0.6s
+  ┊ review diff
+a/run.py → b/run.py
+@@ -22,39 +22,38 @@
+         async with semaphore:
+             await task()
+ 
+-    # Create all task coroutines
+-    coroutines = [run_with_semaphore(task) for task in tasks]
++    # Create a group of tasks
++    async def run_all():
++        # Create tasks for all coroutines
++        coroutines = [run_with_semaphore(task) for task in tasks]
++        return await asyncio.gather(*coroutines, return_exceptions=True)
+ 
+-    # Run all tasks, handling cancellation gracefully
+-    # When KeyboardInterrupt happens, asyncio cancels all tasks
+-    # We catch CancelledError and wait for all tasks to complete their cleanup
+-    pending: set[asyncio.Task] = set()
+-    keyboard_interrupt_raised = False
++    # Run with proper cancellation handling
++    # When KeyboardInterrupt happens, the outer task gets cancelled
++    # We need to ensure all inner tasks finish their cleanup (finally blocks)
++    try:
++        await run_all()
++    except asyncio.CancelledError:
++        # Get all tasks in the current event loop
++        current_task = asyncio.current_task()
++        all_tasks = asyncio.all_tasks()
+ 
+-    try:
+-        # Create tasks and gather them
+-        gathered = asyncio.gather(*coroutines)
+-        await gathered
+-    except asyncio.CancelledError:
+-        # Tasks were cancelled (e.g., due to KeyboardInterrupt)
+-        # We need to wait for all tasks to finish their cleanup (finally blocks)
+-        # The gather itself gets cancelled, but we need to create tasks
+-        # and wait for them to complete
+-
+-        # Get the current event loop
+-        loop = asyncio.get_running_loop()
+-
+-        # Create tasks that will run the coroutines
+-        for coro in coroutines:
+-            task = loop.create_task(coro)
+-            pending.add(task)
++        # Cancel all other tasks (the ones running our coroutines)
++        for t in all_tasks:
++            if t is not current_task and not t.done():
++                t.cancel()
+ 
+         # Wait for all tasks to complete their cleanup
+         # This ensures finally blocks run even after cancellation
+-        if pending:
+-            # Wait for all tasks, ignoring cancellation
+-            # This allows cleanup in finally blocks to run
+-            done, pending = await asyncio.wait(pending, return_when=asyncio.ALL_COMPLETED)
++        if all_tasks:
++            # Wait for all tasks to finish
++            done, pending = await asyncio.wait(
++                all_tasks, return_when=asyncio.ALL_COMPLETED
++            )
++
++            # Cancel any still pending (shouldn't happen after ALL_COMPLETED)
++            for t in pending:
++                t.cancel()
+ 
+         # Re-raise to propagate the cancellation
+         raise
+  ┊ 💻 preparing terminal…

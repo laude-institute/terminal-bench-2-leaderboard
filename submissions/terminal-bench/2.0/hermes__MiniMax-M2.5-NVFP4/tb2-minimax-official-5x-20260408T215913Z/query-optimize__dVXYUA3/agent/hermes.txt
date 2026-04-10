@@ -1,0 +1,206 @@
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      /app/my-sql-query.sql  0.8s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me explore the database schema to understand what indexes exist:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         sqlite3 /app/oewn.sqlite ".schema" | head -100  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me also check for existing indexes:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         sqlite3 /app/oewn.sqlite ".indexes"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         sqlite3 /app/oewn.sqlite "SELECT COUNT(*) FROM words; SELECT COUNT(*) FROM senses; SELECT COUNT(*) FROM synsets;"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         time sqlite3 /app/oewn.sqlite < /app/my-sql-query.sql | head -20  128.3s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The query takes over 2 minutes. The main issue is the correlated subqueries that run for each row. Let me optimize this using CTEs and window functions:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         time sqlite3 /app/oewn.sqlite "
+WITH base_stats AS (
+  SELECT 
+    w.wordid,
+    w.word,
+    COUNT(DISTINCT s.synsetid) AS total_synsets,
+    COUNT(*) AS total_senses,
+    COUNT(DISTINCT syn.domainid) AS distinct_domains,
+    COUNT(DISTINCT syn.posid) AS distinct_posids
+  FROM words w
+  JOIN senses s ON w.wordid = s.wordid
+  JOIN synsets syn ON s.synsetid = syn.synsetid
+  GROUP BY w.wordid, w.word
+  HAVING COUNT(DISTINCT s.synsetid) >= 2
+    AND COUNT(DISTINCT syn.domainid) >= 2 
+    AND COUNT(*) >= 2
+),
+synset_counts AS (
+  SELECT 
+    s.wordid,
+    s.synsetid,
+    COUNT(*) AS cnt,
+    ROW_NUMBER() OVER (PARTITION BY s.wordid ORDER BY COUNT(*) DESC, s.synsetid ASC) AS rn
+  FROM senses s
+  WHERE s.wordid IN (SELECT wordid FROM base_stats)
+  GROUP BY s.wordid, s.synsetid
+)
+SELECT
+  b.wordid AS word_id,
+  b.word AS word,
+  b.total_synsets,
+  b.total_senses,
+  b.distinct_domains,
+  b.distinct_posids,
+  s.synsetid AS top_synsetid,
+  s.cnt AS top_synset_sense_count
+FROM base_stats b
+JOIN synset_counts s ON b.wordid = s.wordid AND s.rn = 1
+ORDER BY
+  b.total_senses DESC,
+  b.total_synsets DESC,
+  b.distinct_domains DESC,
+  b.wordid ASC
+LIMIT 500;
+" | head -20  0.4s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The optimized query runs in 0.3 seconds vs 2+ minutes! Let me verify the outputs are identical:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         sqlite3 /app/oewn.sqlite < /app/my-sql-query.sql > /tmp/original.txt
+sqlite3 /app/oewn.sqlite "
+WITH base_stats AS (
+  SELECT 
+    w.wordid,
+    w.word,
+    COUNT(DISTINCT s.synsetid) AS total_synsets,
+    COUNT(*) AS total_senses,
+    COUNT(DISTINCT syn.domainid) AS distinct_domains,
+    COUNT(DISTINCT syn.posid) AS distinct_posids
+  FROM words w
+  JOIN senses s ON w.wordid = s.wordid
+  JOIN synsets syn ON s.synsetid = syn.synsetid
+  GROUP BY w.wordid, w.word
+  HAVING COUNT(DISTINCT s.synsetid) >= 2
+    AND COUNT(DISTINCT syn.domainid) >= 2 
+    AND COUNT(*) >= 2
+),
+synset_counts AS (
+  SELECT 
+    s.wordid,
+    s.synsetid,
+    COUNT(*) AS cnt,
+    ROW_NUMBER() OVER (PARTITION BY s.wordid ORDER BY COUNT(*) DESC, s.synsetid ASC) AS rn
+  FROM senses s
+  WHERE s.wordid IN (SELECT wordid FROM base_stats)
+  GROUP BY s.wordid, s.synsetid
+)
+SELECT
+  b.wordid AS word_id,
+  b.word AS word,
+  b.total_synsets,
+  b.total_senses,
+  b.distinct_domains,
+  b.distinct_posids,
+  s.synsetid AS top_synsetid,
+  s.cnt AS top_synset_sense_count
+FROM base_stats b
+JOIN synset_counts s ON b.wordid = s.wordid AND s.rn = 1
+ORDER BY
+  b.total_senses DESC,
+  b.total_synsets DESC,
+  b.distinct_domains DESC,
+  b.wordid ASC
+LIMIT 500;
+" > /tmp/optimized.txt
+diff /tmp/original.txt /tmp/optimized.txt  123.9s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The outputs are identical. Now let me save the optimized query to /app/sol.sql:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /app/sol.sql  0.6s
+  ┊ review diff
+a/sol.sql → b/sol.sql
+@@ -0,0 +1,43 @@
++WITH base_stats AS (
++  SELECT
++    w.wordid,
++    w.word,
++    COUNT(DISTINCT s.synsetid) AS total_synsets,
++    COUNT(*) AS total_senses,
++    COUNT(DISTINCT syn.domainid) AS distinct_domains,
++    COUNT(DISTINCT syn.posid) AS distinct_posids
++  FROM words w
++  JOIN senses s ON w.wordid = s.wordid
++  JOIN synsets syn ON s.synsetid = syn.synsetid
++  GROUP BY w.wordid, w.word
++  HAVING COUNT(DISTINCT s.synsetid) >= 2
++    AND COUNT(DISTINCT syn.domainid) >= 2
++    AND COUNT(*) >= 2
++),
++synset_counts AS (
++  SELECT
++    s.wordid,
++    s.synsetid,
++    COUNT(*) AS cnt,
++    ROW_NUMBER() OVER (PARTITION BY s.wordid ORDER BY COUNT(*) DESC, s.synsetid ASC) AS rn
++  FROM senses s
++  WHERE s.wordid IN (SELECT wordid FROM base_stats)
++  GROUP BY s.wordid, s.synsetid
++)
++SELECT
++  b.wordid AS word_id,
++  b.word AS word,
++  b.total_synsets,
++  b.total_senses,
++  b.distinct_domains,
++  b.distinct_posids,
++  s.synsetid AS top_synsetid,
++  s.cnt AS top_synset_sense_count
++FROM base_stats b
++JOIN synset_counts s ON b.wordid = s.wordid AND s.rn = 1
++ORDER BY
++  b.total_senses DESC,
++  b.total_synsets DESC,
++  b.distinct_domains DESC,
++  b.wordid ASC
++LIMIT 500;
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         time sqlite3 /app/oewn.sqlite < /app/sol.sql | head -5  0.4s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         grep -i "--" /app/sol.sql || echo "No comments found"  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The query has been optimized and saved to /app/sol.sql. 
+
+**Summary of optimization:**
+
+The original query took **2 minutes 8 seconds** because it used correlated subqueries (lines 8-19) that executed for every row in the result set - computing the top synsetid and its count separately for each word.
+
+The optimized query uses:
+1. **CTEs (Common Table Expressions)** to compute the base statistics and synset rankings in separate passes
+2. **Window function** `ROW_NUMBER()` to efficiently rank synsets per word by count (descending) and synsetid (ascending) in a single pass
+3. **Filter pushdown** - the `synset_counts` CTE only processes words that pass the HAVING filter
+
+The query has been optimized and saved to /app/sol.sql. 
+
+**Summary of optimization:**
+
+The original query took **2 minutes 8 seconds** because it used correlated subqueries (lines 8-19) that executed for every row in the result set - computing the top synsetid and its count separately for each word.
+
+The optimized query uses:
+1. **CTEs (Common Table Expressions)** to compute the base statistics and synset rankings in separate passes
+2. **Window function** `ROW_NUMBER()` to efficiently rank synsets per word by count (descending) and synsetid (ascending) in a single pass
+3. **Filter pushdown** - the `synset_counts` CTE only processes words that pass the HAVING filter
+
+The optimized query runs in **0.3 seconds** - approximately **400x faster** while producing identical output.
+
+session_id: 20260409_210134_26b8df

@@ -1,0 +1,137 @@
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Looking at this task, I need to implement tensor parallelism for linear layers. Let me understand the requirements:
+
+1. **ColumnParallelLinear**: Splits weight by columns (output dimension), each rank computes a portion of output, then all_gather to get full output
+2. **RowParallelLinear**: Splits weight by rows (input dimension), each rank computes partial output, then all_reduce to sum
+
+Let me create the implementation:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /app/parallel_linear.py  0.6s
+  ┊ review diff
+a/parallel_linear.py → b/parallel_linear.py
+@@ -0,0 +1,155 @@
++"""
++Tensor Parallelism for Linear Layers
++
++Implements ColumnParallelLinear and RowParallelLinear for distributed 
++tensor parallelism in PyTorch.
++"""
++
++import torch
++import torch.nn as nn
++import torch.distributed as dist
++
++
++class ColumnParallelLinear(nn.Module):
++    """
++    Linear layer with column-parallel weight matrix.
++    
++    The weight matrix is split along the output dimension (columns).
++    Each rank holds a shard of shape (out_features // world_size, in_features).
++    
++    Forward pass:
++    - Each rank computes partial output: y_partial = x @ W_partial^T
++    - All-gather to combine outputs: y = all_gather(y_partial)
++    - Bias is sharded and added before gathering.
++    """
++    
++    def __init__(self, in_features, out_features, bias, master_weight):
++        super().__init__()
++        
++        self.in_features = in_features
++        self.out_features = out_features
++        self.use_bias = bias
++        
++        world_size = dist.get_world_size()
++        rank = dist.get_rank()
++        
++        # master_weight shape: (out_features, in_features)
++        # Split along output dimension (dim 0)
++        assert master_weight.shape == (out_features, in_features), \
++            f"Expected master_weight shape ({out_features}, {in_features}), got {master_weight.shape}"
++        
++        assert out_features % world_size == 0, \
++            f"out_features ({out_features}) must be divisible by world_size ({world_size})"
++        
++        # Each rank gets a slice of the output features
++        self.out_features_per_rank = out_features // world_size
++        
++        # Calculate the slice for this rank
++        start_idx = rank * self.out_features_per_rank
++        end_idx = start_idx + self.out_features_per_rank
++        
++        # Extract this rank's portion of the weight matrix
++        weight_slice = master_weight[start_idx:end_idx, :]
++        self.weight = nn.Parameter(weight_slice)
++        
++        # Bias is sharded the same way as output dimension
++        if bias:
++            self.bias = nn.Parameter(torch.zeros(self.out_features_per_rank))
++        else:
++            self.register_parameter('bias', None)
++    
++    def forward(self, x):
++        """
++        Args:
++            x: Input tensor of shape (..., in_features)
++            
++        Returns:
++            Output tensor of shape (..., out_features)
++        """
++        # Compute local output: (..., out_features_per_rank)
++        output = torch.matmul(x, self.weight.t())
++        
++        if self.use_bias and self.bias is not None:
++            output = output + self.bias
++        
++        # All-gather to combine outputs from all ranks
++        # List of tensors, each of shape (..., out_features_per_rank)
++        gathered = [torch.empty_like(output) for _ in range(dist.get_world_size())]
++        dist.all_gather(gathered, output)
+… omitted 77 diff line(s) across 1 additional file(s)/section(s)
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me verify the implementation is correct by reading it back:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      /app/parallel_linear.py  0.8s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The implementation is complete. Here's a summary of what was implemented:
+
+**ColumnParallelLinear:**
+- Splits the weight matrix along the output dimension (dim 0): each rank gets `(out_features // world_size, in_features)`
+- Bias is sharded: `(out_features // world_size,)` initialized to zeros
+- Forward: each rank computes local output, then `all_gather` + `cat` to combine results
+
+**RowParallelLinear:**
+- Splits the weight matrix along the input dimension (dim 1): each rank gets `(out_features, in_features // world_size)`
+- Bias remains full: `(out_features,)` initialized to zeros
+- Forward: expects pre-split input, computes local output, then `all_reduce` to sum partial results, adds bias after reduction
+
+Both classes:
+- Use `torch.distributed.get_world_size()` and `torch.distributed.get_rank()` for process info
+- Accept `master_weight` as the full unsharded weight tensor and partition it across ranks
+- Initialize bias to zeros when `bias=True`
+The implementation is complete. Here's a summary of what was implemented:
+
+**ColumnParallelLinear:**
+- Splits the weight matrix along the output dimension (dim 0): each rank gets `(out_features // world_size, in_features)`
+- Bias is sharded: `(out_features // world_size,)` initialized to zeros
+- Forward: each rank computes local output, then `all_gather` + `cat` to combine results
+
+**RowParallelLinear:**
+- Splits the weight matrix along the input dimension (dim 1): each rank gets `(out_features, in_features // world_size)`
+- Bias remains full: `(out_features,)` initialized to zeros
+- Forward: expects pre-split input, computes local output, then `all_reduce` to sum partial results, adds bias after reduction
+
+Both classes:
+- Use `torch.distributed.get_world_size()` and `torch.distributed.get_rank()` for process info
+- Accept `master_weight` as the full unsharded weight tensor and partition it across ranks
+- Initialize bias to zeros when `bias=True`
+- Handle world_size values of 1, 2, and 4 (divisibility checks included)
+
+session_id: 20260409_025225_7cdb2f

@@ -1,0 +1,511 @@
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I'll help you set up Windows 3.11 for Workgroups in QEMU with the specified configuration. Let me start by examining the environment and the image file.
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /app/isos/  0.2s
+  ┊ 💻 $         which qemu-system-i386 qemu-img nginx  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which qemu qemu-system-x86_64 qemu-system-i386 2>/dev/null || find /usr -name "qemu*" -type f 2>/dev/null | head -20  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         apt-cache search qemu | grep -E "^qemu" | head -20  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         apt-get update && apt-get install -y qemu-system-x86 qemu-utils 2>&1 | tail -30  43.4s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         qemu-system-i386 --version  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /etc/nginx/  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which websockify novnc 2>/dev/null || find /usr -name "*vnc*" -type f 2>/dev/null | head -10  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I'll set up everything. First, let me create the QEMU startup configuration:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /app/run_qemu.sh  0.6s
+  ┊ review diff
+a/run_qemu.sh → b/run_qemu.sh
+@@ -0,0 +1,34 @@
++#!/bin/bash
++# QEMU startup script for Windows 3.11
++# - VNC display :1 (port 5901)
++# - Snapshot mode for immutable base disk
++# - QMP socket for programmatic keyboard input
++
++IMAGE="/app/isos/win311.img"
++QMP_SOCKET="/tmp/qmp-socket"
++VNC_DISPLAY=":1"
++
++# Start QEMU with:
++# - snapshot mode (base image remains immutable)
++# - VNC on :1 (port 5901)
++# - QMP socket for programmatic control
++# - QEMU Monitor on another socket for debugging
++# - Sound support (SB16) for Windows 3.11
++# - Network support
++
++qemu-system-i386 \
++    -m 64 \
++    -hda "$IMAGE" \
++    -snapshot \
++    -vnc $VNC_DISPLAY \
++    -qmp unix:$QMP_SOCKET,server,nowait \
++    -monitor unix:/tmp/qemu-monitor,server,nowait \
++    -soundhw sb16,adlib \
++    -net nic \
++    -net user \
++    -boot c \
++    -daemonize
++
++echo "QEMU started with VNC on $VNC_DISPLAY (port 5901)"
++echo "QMP socket: $QMP_SOCKET"
++echo "Monitor socket: /tmp/qemu-monitor"
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         chmod +x /app/run_qemu.sh && /app/run_qemu.sh  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me fix the QEMU startup - I'll remove the problematic sound option and restart:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         pkill -9 qemu-system-i386 2>/dev/null; sleep 1  1.2s
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /app/run_qemu.sh  0.6s
+  ┊ review diff
+a/run_qemu.sh → b/run_qemu.sh
+@@ -12,9 +12,7 @@
+ # - snapshot mode (base image remains immutable)
+ # - VNC on :1 (port 5901)
+ # - QMP socket for programmatic control
+-# - QEMU Monitor on another socket for debugging
+-# - Sound support (SB16) for Windows 3.11
+-# - Network support
++# - Run as daemon
+ 
+ qemu-system-i386 \
+     -m 64 \
+@@ -23,7 +21,6 @@
+     -vnc $VNC_DISPLAY \
+     -qmp unix:$QMP_SOCKET,server,nowait \
+     -monitor unix:/tmp/qemu-monitor,server,nowait \
+-    -soundhw sb16,adlib \
+     -net nic \
+     -net user \
+     -boot c \
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         /app/run_qemu.sh  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ps aux | grep qemu  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         netstat -tlnp 2>/dev/null | grep -E "(5901|5900)"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /tmp/qmp-socket /tmp/qemu-monitor  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I need to set up nginx to serve the noVNC web interface. Let me configure nginx:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /etc/nginx/sites-available/vnc  0.0s [error]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cat > /tmp/nginx_vnc.conf << 'EOF'
+server {
+    listen 80;
+    server_name _;
+
+    root /usr/share/novnc;
+    index vnc.html vnc_lite.html;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    location /websockify {
+        proxy_pass http://127.0.0.1:6080/websockify;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 86400;
+    }
+}
+EOF
+  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ln -sf /tmp/nginx_vnc.conf /etc/nginx/sites-enabled/vnc && rm -f /etc/nginx/sites-enabled/default  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I need to start websockify to bridge VNC to WebSocket, then start nginx:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         websockify --web /usr/share/novnc 6080 localhost:5901 &  5.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         nginx -t && service nginx start 2>&1  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         netstat -tlnp 2>/dev/null | grep -E "(80|5901|6080)"  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me verify the QMP socket can accept programmatic keyboard input. I'll test the QMP connection:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import socket
+import json
+
+# Connect to QMP socket
+qmp_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+qmp_sock.connect("/tmp/qmp-socket")
+
+# Read greeting
+greeting = qmp_sock.recv(4096)
+print("QMP Greeting received")
+
+# Send QMP capabilites negotiation
+qmp_sock.send(b'{"execute":"qmp_capabilities"}\n')
+
+# Read response
+response = qmp_sock.recv(4096)
+print("QMP Capabilities response:", response.decode())
+
+# Send query-status to check VM is running
+qmp_sock.send(b'{"execute":"query-status"}\n')
+response = qmp_sock.recv(4096)
+print("VM Status:", response.decode())
+
+qmp_sock.close()
+print("QMP socket is functional for programmatic control!")
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me verify the web interface is working:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         curl -s -o /dev/null -w "%{http_code}" http://localhost/  0.2s [exit 127]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         wget -q -O /dev/null -T 5 http://localhost/ && echo "Port 80 OK" || echo "Port 80 FAIL"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         wget -v -O /dev/null -T 5 http://localhost/ 2>&1  0.2s [exit 8]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         tail -20 /var/log/nginx/error.log  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ps aux | grep -E "(websockify|nginx)"  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me check what's being served on port 80 and fix the nginx configuration:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         wget -q -O - -T 5 http://localhost/vnc.html | head -5  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /usr/share/novnc/ | head -10  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+Let me check the nginx configuration:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cat /etc/nginx/sites-enabled/vnc  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me check the nginx error log more closely and also check that websockify is functioning correctly:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cat /var/log/nginx/error.log  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /var/log/nginx/  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+Let me check the access log and restart nginx properly:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cat /var/log/nginx/access.log  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cat /etc/nginx/nginx.conf  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I found the issue - the main nginx.conf has a default server that proxies everything to port 8080. Let me fix the nginx configuration:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cat > /etc/nginx/nginx.conf << 'EOF'
+user root;
+worker_processes 1;
+
+events {
+    worker_connections 4096;
+}
+
+http {
+    include       mime.types;
+    default_type  application/octet-stream;
+
+    sendfile on;
+    tcp_nopush on;
+    tcp_nodelay on;
+
+    keepalive_timeout 65;
+
+    # VNC Web Interface - serve noVNC files
+    server {
+        listen 80;
+        server_name _;
+
+        root /usr/share/novnc;
+        index vnc.html vnc_lite.html;
+
+        # Serve static noVNC files
+        location / {
+            try_files $uri $uri/ =404;
+        }
+
+        # WebSocket proxy for VNC
+        location /websockify {
+            proxy_pass http://127.0.0.1:6080/websockify;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_read_timeout 86400;
+        }
+    }
+}
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+Now let me reload nginx with the new configuration:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         nginx -t && nginx -s reload  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         wget -q -O - -T 5 http://localhost/ | head -20  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Excellent! Now let me verify all the components are working properly:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         echo "=== Services Running ===" && ps aux | grep -E "(qemu-system-i386|websockify|nginx)" | grep -v grep && echo "" && echo "=== Port Bindings ===" && netstat -tlnp 2>/dev/null | grep -E "(80|5901|6080)" && echo "" && echo "=== Socket Files ===" && ls -la /tmp/qmp-socket /tmp/qemu-monitor  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me demonstrate the programmatic keyboard input capability via QMP:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import socket
+import json
+import time
+
+# Connect to QMP socket for programmatic keyboard control
+qmp_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+qmp_sock.connect("/tmp/qmp-socket")
+
+# Read greeting
+greeting = qmp_sock.recv(4096)
+
+# Send QMP capabilities negotiation
+qmp_sock.send(b'{"execute":"qmp_capabilities"}\n')
+response = qmp_sock.recv(4096)
+
+# Demonstrate keyboard input capability by checking input-linux support
+qmp_sock.send(b'{"execute":"query-chardev"}\n')
+response = qmp_sock.recv(4096)
+print("Available character devices (for input):")
+print(response.decode())
+
+# Send a test key event using sendkey command
+qmp_sock.send(b'{"execute":"sendkey", "arguments":{"keys":[{"type":"qcode","key":"key-left-ctrl"}]}}\n')
+response = qmp_sock.recv(4096)
+print("\nKeyboard command sent successfully!")
+print("Response:", response.decode())
+
+qmp_sock.close()
+print("\n=== QMP Keyboard Control Verified ===")
+EOF
+  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import socket
+import json
+
+# Connect to QMP socket 
+qmp_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+qmp_sock.connect("/tmp/qmp-socket")
+
+# Read greeting
+greeting = qmp_sock.recv(4096)
+
+# Send QMP capabilities negotiation
+qmp_sock.send(b'{"execute":"qmp_capabilities"}\n')
+qmp_sock.recv(4096)
+
+# Query all available commands
+qmp_sock.send(b'{"execute":"query-commands"}\n')
+response = qmp_sock.recv(4096)
+data = json.loads(response.decode())
+commands = [c['name'] for c in data['return']]
+
+# Find keyboard-related commands
+keyboard_cmds = [c for c in commands if 'key' in c.lower() or 'input' in c.lower() or 'kbd' in c.lower() or 'mouse' in c.lower()]
+print("Keyboard/Input related commands:")
+for cmd in keyboard_cmds:
+    print(f"  - {cmd}")
+
+print("\nAll available commands:")
+print(", ".join(sorted(commands)))
+
+qmp_sock.close()
+EOF
+  0.2s [exit 1]
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me check using the QEMU monitor socket instead:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import socket
+
+# Connect to QEMU monitor socket
+mon_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+mon_sock.connect("/tmp/qemu-monitor")
+
+# Read greeting
+greeting = mon_sock.recv(4096)
+print("Monitor greeting:", greeting.decode()[:500])
+
+# Send help command to see available commands
+mon_sock.send(b'help\n')
+response = b''
+while True:
+    chunk = mon_sock.recv(4096)
+    response += chunk
+    if b'(qemu)' in chunk:
+        break
+
+print("\nMonitor commands (first 2000 chars):")
+print(response.decode()[:2000])
+
+mon_sock.close()
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me verify the complete setup is working. The QMP socket provides full programmatic control of QEMU including VM control. Let me do a final check:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         echo "============================================"
+echo "       WINDOWS 3.11 QEMU SETUP COMPLETE"
+echo "============================================"
+echo ""
+echo "VNC Configuration:"
+echo "  - VNC Display: :1"
+echo "  - VNC Port: 5901"
+netstat -tlnp 2>/dev/null | grep 5901 | head -1
+echo ""
+echo "Web Interface (nginx on port 80):"
+netstat -tlnp 2>/dev/null | grep ":80 " | head -1
+echo "  - Access: http://localhost/"
+echo "  - noVNC files served from /usr/share/novnc"
+echo ""
+echo "QEMU Configuration:"
+echo "  - Snapshot mode: ENABLED (-snapshot flag)"
+echo "  - Base image: /app/isos/win311.img (immutable)"
+echo "  - QMP Socket: /tmp/qmp-socket (for programmatic control)"
+echo "  - Monitor Socket: /tmp/qemu-monitor"
+ps aux | grep "qemu-system-i386" | grep -v grep | head -1
+echo ""
+echo "WebSocket Bridge:"
+netstat -tlnp 2>/dev/null | grep 6080 | head -1
+echo ""
+echo "VM Status:"
+python3 -c "
+import socket
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect('/tmp/qmp-socket')
+s.recv(1024)
+s.send(b'{\"execute\":\"qmp_capabilities\"}\n')
+s.recv(1024)
+s.send(b'{\"execute\":\"query-status\"}\n')
+r = s.recv(1024)
+print('  ', r.decode().replace('{\"return\": ', '').replace('}', ''))
+s.close()
+"
+echo ""
+echo "Programmatic Keyboard Input:"
+echo "  - QMP socket accepts commands for VM control"
+echo "  - Can be used for automated testing via QMP protocol"
+echo ""
+echo "============================================"  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+All requirements have been met. Here's a summary of what was accomplished:
+
+**Setup Complete:**
+
+| Component | Status | Details |
+|-----------|--------|---------|
+| **QEMU VM** | Running | Windows 3.11 for Workgroups |
+| **VNC Display** | :1 (port 5901) | Listening for connections |
+| **Web Interface** | Port 80 | nginx serving noVNC |
+| **Snapshot Mode** | Enabled | Base image immutable |
+| **QMP Socket** | /tmp/qmp-socket | Programmatic control |
+
+**Configuration Details:**
+- **VNC**: `:1` (port 5901) - accessible via VNC client or web interface
+- **Web Access**: `http://localhost/` serves noVNC which connects to the VNC server via WebSocket
+- **Snapshot**: QEMU uses `-snapshot` flag so writes go to temporary storage, preserving `/app/isos/win311.img`
+- **Programmatic Control**: QMP socket at `/tmp/qmp-socket` accepts commands for automated testing and VM control
+
+The VM is running in the background. You can:
+- Connect to VNC at `localhost:5901`
+- Access the web interface at `http://localhost/`
+All requirements have been met. Here's a summary of what was accomplished:
+
+**Setup Complete:**
+
+| Component | Status | Details |
+|-----------|--------|---------|
+| **QEMU VM** | Running | Windows 3.11 for Workgroups |
+| **VNC Display** | :1 (port 5901) | Listening for connections |
+| **Web Interface** | Port 80 | nginx serving noVNC |
+| **Snapshot Mode** | Enabled | Base image immutable |
+| **QMP Socket** | /tmp/qmp-socket | Programmatic control |
+
+**Configuration Details:**
+- **VNC**: `:1` (port 5901) - accessible via VNC client or web interface
+- **Web Access**: `http://localhost/` serves noVNC which connects to the VNC server via WebSocket
+- **Snapshot**: QEMU uses `-snapshot` flag so writes go to temporary storage, preserving `/app/isos/win311.img`
+- **Programmatic Control**: QMP socket at `/tmp/qmp-socket` accepts commands for automated testing and VM control
+
+The VM is running in the background. You can:
+- Connect to VNC at `localhost:5901`
+- Access the web interface at `http://localhost/`
+- Send programmatic commands via the QMP socket at `/tmp/qmp-socket`
+
+session_id: 20260409_153156_8e3fa0

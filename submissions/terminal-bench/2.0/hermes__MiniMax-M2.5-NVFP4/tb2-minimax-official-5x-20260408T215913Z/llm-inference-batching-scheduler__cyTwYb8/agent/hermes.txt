@@ -1,0 +1,2360 @@
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I'll start by exploring the task environment and understanding the input data, cost model, and baseline.
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 🔎 preparing search_files…
+  ┊ 🔎 find      /app/task_file/**/*  0.8s
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      /app/task_file/scripts/cost_model.py  0.8s
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      /app/task_file/input_data/requests_bucket_1.jsonl  0.8s
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      /app/task_file/input_data/requests_bucket_2.jsonl  0.8s
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      /app/task_file/scripts/baseline_packer.py  0.8s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+print(f'Bucket 1: {len(reqs1)} requests')
+print(f'Bucket 2: {len(reqs2)} requests')
+
+# Analyze prompt_len and gen_len distributions
+def analyze(reqs, name):
+    prompt_lens = [r['prompt_len'] for r in reqs]
+    gen_lens = [r['gen_len'] for r in reqs]
+    print(f'\n{name}:')
+    print(f'  prompt_len: min={min(prompt_lens)}, max={max(prompt_lens)}, avg={sum(prompt_lens)/len(prompt_lens):.1f}')
+    print(f'  gen_len: min={min(gen_lens)}, max={max(gen_lens)}, avg={sum(gen_lens)/len(gen_lens):.1f}')
+    
+    # Unique aligned prompt lengths
+    uniq_p = sorted(set(((p + 63) // 64) * 64 for p in prompt_lens))
+    print(f'  unique seq_align values: {len(uniq_p)}')
+    print(f'  first 10: {uniq_p[:10]}')
+    print(f'  last 10: {uniq_p[-10:]}')
+    
+    # Unique gen_len
+    uniq_g = sorted(set(gen_lens))
+    print(f'  unique gen_len values: {len(uniq_g)}')
+    print(f'  first 10: {uniq_g[:10]}')
+    print(f'  last 10: {uniq_g[-10:]}')
+
+analyze(reqs1, 'Bucket 1')
+analyze(reqs2, 'Bucket 2')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I understand the data distribution. Let me analyze the cost model more and create an optimized packer:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+from collections import defaultdict, Counter
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Understand gen_len distribution by buckets
+def gen_len_buckets(reqs, name):
+    # Create gen_len bins
+    bins = [0, 50, 100, 150, 200, 300, 500, 1000, 2000]
+    counts = Counter()
+    for r in reqs:
+        g = r['gen_len']
+        for i in range(len(bins)-1):
+            if bins[i] <= g < bins[i+1]:
+                counts[(bins[i], bins[i+1])] += 1
+                break
+    print(f'{name} gen_len distribution:')
+    for k, v in sorted(counts.items()):
+        print(f'  {k}: {v}')
+
+gen_len_buckets(reqs1, 'Bucket 1')
+gen_len_buckets(reqs2, 'Bucket 2')
+"
+  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+from collections import defaultdict, Counter
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# First, let's understand how the baseline performs
+from baseline_packer import _plan_for_requests, load_requests
+
+recs1 = _plan_for_requests(reqs1, 64, 8)
+recs2 = _plan_for_requests(reqs2, 64, 8)
+
+# Evaluate
+requests1 = {r['request_id']: r for r in reqs1}
+requests2 = {r['request_id']: r for r in reqs2}
+
+cm = CostModel(64)
+m1 = cm.plan_metrics(requests1, recs1)
+m2 = cm.plan_metrics(requests2, recs2)
+
+print('Baseline Bucket 1:')
+print(f'  Cost: {m1[\"cost\"]:.4e}')
+print(f'  Pad ratio: {m1[\"pad_ratio\"]:.4f}')
+print(f'  P95 latency: {m1[\"p95_latency_ms\"]:.4e}')
+print(f'  Seq timecost: {m1[\"sequential_timecost\"]:.4e}')
+
+print('\\nBaseline Bucket 2:')
+print(f'  Cost: {m2[\"cost\"]:.4e}')
+print(f'  Pad ratio: {m2[\"pad_ratio\"]:.4f}')
+print(f'  P95 latency: {m2[\"p95_latency_ms\"]:.4e}')
+print(f'  Seq timecost: {m2[\"sequential_timecost\"]:.4e}')
+"
+  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+from collections import defaultdict, Counter
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Let's check how many unique seq_align values we have across both buckets
+all_seqs = set()
+for r in reqs1 + reqs2:
+    all_seqs.add(align(r['prompt_len'], 64))
+    
+print(f'Total unique seq_align across both: {len(all_seqs)}')
+print(f'Sorted: {sorted(all_seqs)}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I need to design an optimized packer. Let me write one that:
+1. Selects optimal seq_align values
+2. Batches by similar gen_len to minimize decode padding
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /app/task_file/scripts/optimized_packer.py  0.6s
+  ┊ review diff
+a/task_file/scripts/optimized_packer.py → b/task_file/scripts/optimized_packer.py
+@@ -0,0 +1,235 @@
++#!/usr/bin/env python3
++"""
++optimized_packer.py
++------------------
++Optimized batching strategy:
++1. Select up to 8 representative seq_align values covering both buckets
++2. Assign each request to the smallest shape >= its aligned prompt length
++3. Group by (assigned_shape, gen_len_bucket) to minimize decode padding
++"""
++
++import json
++import os
++import pathlib
++from collections import defaultdict
++from typing import Dict, List, Any
++
++import sys
++sys.path.insert(0, str(pathlib.Path(__file__).parent))
++from cost_model import HEADS, HIDDEN, align
++
++
++def load_requests(path: str) -> List[Dict]:
++    """Load a list of request objects from a JSON Lines file."""
++    reqs = []
++    with open(path, 'r') as f:
++        for line in f:
++            reqs.append(json.loads(line))
++    return reqs
++
++
++def select_shapes(reqs: List[Dict], max_shapes: int, granularity: int) -> List[int]:
++    """
++    Select up to max_shapes representative seq_align values.
++    Uses greedy approach: keep values that cover the most requests.
++    """
++    # Get unique seq_align values and their counts
++    seq_counts = defaultdict(int)
++    for r in reqs:
++        s = align(r['prompt_len'], granularity)
++        seq_counts[s] += 1
++    
++    uniq_seqs = sorted(seq_counts.keys())
++    
++    if len(uniq_seqs) <= max_shapes:
++        return uniq_seqs
++    
++    # Greedy selection: pick shapes to maximize coverage while minimizing count
++    # First, always include the smallest and largest
++    selected = [uniq_seqs[0]]  # Always include smallest
++    
++    # For the rest, use evenly spaced sampling weighted by request counts
++    # But also ensure we cover the important ranges
++    step = len(uniq_seqs) / (max_shapes - 1)
++    for i in range(1, max_shapes - 1):
++        idx = min(len(uniq_seqs) - 2, int(i * step))
++        if uniq_seqs[idx] not in selected:
++            selected.append(uniq_seqs[idx])
++    
++    # Always include largest
++    if uniq_seqs[-1] not in selected:
++        selected.append(uniq_seqs[-1])
++    
++    return sorted(selected)
++
++
++def assign_shape(prompt_len: int, shapes: List[int], granularity: int) -> int:
++    """Assign a request to the smallest shape >= its aligned prompt length."""
++    required = align(prompt_len, granularity)
++    for s in shapes:
++        if s >= required:
++            return s
++    return shapes[-1]  # Fallback to largest
++
++
++def create_batches(reqs: List[Dict], shapes: List[int], granularity: int, 
++                  gen_len_bucket_size: int = 50) -> List[Dict]:
++    """
++    Create batches by grouping requests with:
+… omitted 157 diff line(s) across 1 additional file(s)/section(s)
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 scripts/optimized_packer.py  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me check the results:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Load our plans
+plan1, plan2 = [], []
+with open('output_data/plan_b1.jsonl') as f:
+    for line in f:
+        plan1.append(json.loads(line))
+with open('output_data/plan_b2.jsonl') as f:
+    for line in f:
+        plan2.append(json.loads(line))
+
+# Evaluate
+requests1 = {r['request_id']: r for r in reqs1}
+requests2 = {r['request_id']: r for r in reqs2}
+
+cm = CostModel(64)
+m1 = cm.plan_metrics(requests1, plan1)
+m2 = cm.plan_metrics(requests2, plan2)
+
+print('Optimized Bucket 1:')
+print(f'  Cost: {m1[\"cost\"]:.4e} (threshold: 3.0e11)')
+print(f'  Pad ratio: {m1[\"pad_ratio\"]:.4f} (threshold: 0.055)')
+print(f'  P95 latency: {m1[\"p95_latency_ms\"]:.4e} (threshold: 2.1e6)')
+print(f'  Seq timecost: {m1[\"sequential_timecost\"]:.4e} (threshold: 2.7e8)')
+
+print()
+print('Optimized Bucket 2:')
+print(f'  Cost: {m2[\"cost\"]:.4e} (threshold: 4.8e10)')
+print(f'  Pad ratio: {m2[\"pad_ratio\"]:.4f} (threshold: 0.15)')
+print(f'  P95 latency: {m2[\"p95_latency_ms\"]:.4e} (threshold: 2.1e5)')
+print(f'  Seq timecost: {m2[\"sequential_timecost\"]:.4e} (threshold: 3.2e7)')
+
+# Check number of unique shapes
+shapes1 = set()
+shapes2 = set()
+for p in plan1:
+    shapes1.add((p['shape']['seq_align'], p['shape']['heads_align'], p['shape']['hidden_align']))
+for p in plan2:
+    shapes2.add((p['shape']['seq_align'], p['shape']['heads_align'], p['shape']['hidden_align']))
+
+print()
+print(f'Unique shapes bucket 1: {len(shapes1)}')
+print(f'Unique shapes bucket 2: {len(shapes2)}')
+print(f'Total unique shapes: {len(shapes1.union(shapes2))}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I need to optimize further. Let me refine the approach with finer gen_len batching and exactly 8 shapes:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 🔧 preparing patch…
+  ┊ 🔧 patch     /app/task_file/scripts/optimized_packer.py  1.2s
+  ┊ review diff
+a//app/task_file/scripts/optimized_packer.py → b//app/task_file/scripts/optimized_packer.py
+@@ -130,57 +130,26 @@
+     if len(uniq_seqs) <= max_shapes:
+         return uniq_seqs
+     
+-    # Strategy: select shapes that minimize total padding
+-    # Use quantiles weighted by request frequency
+-    # 
+-    # The key insight is we need to cover the prompt_len range
+-    # Let's select shapes at roughly evenly spaced intervals
+-    
+-    # Count requests per seq_align
+-    seq_counts = defaultdict(int)
+-    for r in reqs1 + reqs2:
+-        seq_counts[align(r['prompt_len'], granularity)] += 1
+-    
+-    # Greedy: pick shapes to minimize weighted sum of padding
+-    # Start with smallest and largest
++    # Use quantile-based selection to evenly cover the range
++    # This ensures we have shapes at important intervals
++    
++    # First include smallest
+     selected = [uniq_seqs[0]]
+-    remaining = uniq_seqs[1:-1]
+-    
+-    while len(selected) < max_shapes and remaining:
+-        # Find the remaining seq that would cause least padding if added
+-        best_seq = None
+-        best_cost = float('inf')
+-        
+-        for seq in remaining:
+-            # Calculate cost if we add this seq
+-            # Cost = sum of (selected_seq - required_seq) for each request
+-            cost = 0
+-            for r in reqs1 + reqs2:
+-                required = align(r['prompt_len'], granularity)
+-                # Find closest selected shape >= required
+-                assigned = None
+-                for s in selected + [seq]:
+-                    if s >= required:
+-                        assigned = s
+-                        break
+-                if assigned:
+-                    cost += assigned - required
+-            
+-            if cost < best_cost:
+-                best_cost = cost
+-                best_seq = seq
+-        
+-        if best_seq:
+-            selected.append(best_seq)
+-            remaining.remove(best_seq)
+-        else:
+-            break
++    
++    # Calculate target positions for remaining shapes
++    n = max_shapes - 2  # We already have smallest and will add largest
++    step = (len(uniq_seqs) - 2) / n
++    
++    for i in range(n):
++        idx = min(len(uniq_seqs) - 2, int((i + 1) * step))
++        if uniq_seqs[idx] not in selected:
++            selected.append(uniq_seqs[idx])
+     
+     # Always ensure largest is included
+     if uniq_seqs[-1] not in selected:
+         selected.append(uniq_seqs[-1])
+     
+-    return sorted(set(selected))
++    return sorted(set(selected)[:max_shapes])
+ 
+ 
+ def _plan_for_requests(reqs: List[Dict], granularity: int, max_shapes: int,
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me also try a smaller gen_len_bucket_size:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 scripts/optimized_packer.py && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Load our plans
+plan1, plan2 = [], []
+with open('output_data/plan_b1.jsonl') as f:
+    for line in f:
+        plan1.append(json.loads(line))
+with open('output_data/plan_b2.jsonl') as f:
+    for line in f:
+        plan2.append(json.loads(line))
+
+# Evaluate
+requests1 = {r['request_id']: r for r in reqs1}
+requests2 = {r['request_id']: r for r in reqs2}
+
+cm = CostModel(64)
+m1 = cm.plan_metrics(requests1, plan1)
+m2 = cm.plan_metrics(requests2, plan2)
+
+print('Optimized Bucket 1:')
+print(f'  Cost: {m1[\"cost\"]:.4e} (threshold: 3.0e11)')
+print(f'  Pad ratio: {m1[\"pad_ratio\"]:.4f} (threshold: 0.055)')
+print(f'  P95 latency: {m1[\"p95_latency_ms\"]:.4e} (threshold: 2.1e6)')
+print(f'  Seq timecost: {m1[\"sequential_timecost\"]:.4e} (threshold: 2.7e8)')
+
+print()
+print('Optimized Bucket 2:')
+print(f'  Cost: {m2[\"cost\"]:.4e} (threshold: 4.8e10)')
+print(f'  Pad ratio: {m2[\"pad_ratio\"]:.4f} (threshold: 0.15)')
+print(f'  P95 latency: {m2[\"p95_latency_ms\"]:.4e} (threshold: 2.1e5)')
+print(f'  Seq timecost: {m2[\"sequential_timecost\"]:.4e} (threshold: 3.2e7)')
+
+# Check number of unique shapes
+shapes1 = set()
+shapes2 = set()
+for p in plan1:
+    shapes1.add((p['shape']['seq_align'], p['shape']['heads_align'], p['shape']['hidden_align']))
+for p in plan2:
+    shapes2.add((p['shape']['seq_align'], p['shape']['heads_align'], p['shape']['hidden_align']))
+
+print()
+print(f'Unique shapes bucket 1: {len(shapes1)}')
+print(f'Unique shapes bucket 2: {len(shapes2)}')
+print(f'Total unique shapes: {len(shapes1.union(shapes2))}')
+"
+  0.2s [exit 1]
+  ┊ 🔧 preparing patch…
+  ┊ 🔧 patch     /app/task_file/scripts/optimized_packer.py  1.0s
+  ┊ review diff
+a//app/task_file/scripts/optimized_packer.py → b//app/task_file/scripts/optimized_packer.py
+@@ -149,7 +149,7 @@
+     if uniq_seqs[-1] not in selected:
+         selected.append(uniq_seqs[-1])
+     
+-    return sorted(set(selected)[:max_shapes])
++    return sorted(set(selected))[:max_shapes]
+ 
+ 
+ def _plan_for_requests(reqs: List[Dict], granularity: int, max_shapes: int,
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Let's try a different approach: 
+# Use smaller gen_len buckets (10 instead of 50)
+# and select shapes more carefully
+
+def select_shapes(reqs, max_shapes, granularity):
+    all_seqs = set()
+    for r in reqs:
+        all_seqs.add(align(r['prompt_len'], granularity))
+    uniq_seqs = sorted(all_seqs)
+    if len(uniq_seqs) <= max_shapes:
+        return uniq_seqs
+    selected = [uniq_seqs[0]]
+    n = max_shapes - 2
+    step = (len(uniq_seqs) - 2) / n
+    for i in range(n):
+        idx = min(len(uniq_seqs) - 2, int((i + 1) * step))
+        if uniq_seqs[idx] not in selected:
+            selected.append(uniq_seqs[idx])
+    if uniq_seqs[-1] not in selected:
+        selected.append(uniq_seqs[-1])
+    return sorted(set(selected))[:max_shapes]
+
+shapes = select_shapes(reqs1 + reqs2, 8, 64)
+print(f'Selected shapes: {shapes}')
+
+def assign_shape(prompt_len, shapes, granularity):
+    required = align(prompt_len, granularity)
+    for s in shapes:
+        if s >= required:
+            return s
+    return shapes[-1]
+
+# Try with smaller gen_len_bucket_size
+for bucket_size in [10, 15, 20, 25, 30]:
+    # Create batches
+    groups = defaultdict(list)
+    for r in reqs1:
+        shape = assign_shape(r['prompt_len'], shapes, 64)
+        gen_bucket = (r['gen_len'] // bucket_size) * bucket_size
+        groups[(shape, gen_bucket)].append(r)
+    
+    # Count batches and estimate padding
+    total_pad_prefill = 0
+    total_pad_decode = 0
+    total_real = 0
+    batch_count = 0
+    
+    for (shape, gen_bucket), reqs in groups.items():
+        S_max = shape
+        G_max = max(r['gen_len'] for r in reqs)
+        for r in reqs:
+            total_pad_prefill += shape - r['prompt_len']
+            total_pad_decode += G_max - r['gen_len']
+            total_real += r['prompt_len'] + r['gen_len']
+        batch_count += 1
+    
+    pad_ratio = (total_pad_prefill + total_pad_decode) / max(1, total_real)
+    print(f'Bucket size {bucket_size}: batches={batch_count}, pad_ratio={pad_ratio:.4f}')
+"
+  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Check the distribution of prompt_lens to pick better shapes
+all_prompt_lens = [(r['prompt_len'], align(r['prompt_len'], 64)) for r in reqs1 + reqs2]
+aligned = [a for _, a in all_prompt_lens]
+from collections import Counter
+counts = Counter(aligned)
+print('Prompt align distribution:')
+for k in sorted(counts.keys()):
+    print(f'  {k}: {counts[k]}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I understand the distribution better. Let me try selecting shapes based on request frequency to minimize prefill padding:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import HEADS, HIDDEN, align
+from collections import defaultdict, Counter
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Better shape selection: pick based on frequency + coverage
+all_seqs = []
+for r in reqs1 + reqs2:
+    all_seqs.append(align(r['prompt_len'], 64))
+
+seq_counts = Counter(all_seqs)
+print('Top seq_align by count:')
+for k, v in seq_counts.most_common(15):
+    print(f'  {k}: {v}')
+
+# Let's pick shapes that minimize prefill padding
+# Strategy: always include 64 (smallest), then pick based on frequency
+uniq_seqs = sorted(set(all_seqs))
+
+# Try picking top 8 most frequent values
+top_shapes = [64]  # Always include smallest
+for seq, count in seq_counts.most_common(20):
+    if seq not in top_shapes and len(top_shapes) < 8:
+        top_shapes.append(seq)
+        
+print(f'\\nSelected shapes: {sorted(top_shapes)}')
+
+# Now let's see what the prefill padding looks like
+total_pad = 0
+total_real = 0
+for r in reqs1 + reqs2:
+    required = align(r['prompt_len'], 64)
+    assigned = None
+    for s in sorted(top_shapes):
+        if s >= required:
+            assigned = s
+            break
+    if assigned:
+        total_pad += assigned - r['prompt_len']
+        total_real += r['prompt_len']
+
+print(f'Prefill pad ratio: {total_pad/total_real:.4f}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Wait, I need to include 2048 for the large prompts. Let me check this:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import HEADS, HIDDEN, align
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Check what the largest prompt_len needs
+max_prompt = max(r['prompt_len'] for r in reqs1 + reqs2)
+print(f'Max prompt_len: {max_prompt}')
+print(f'Required seq_align: {align(max_prompt, 64)}')
+
+# So we need 2048 in our shapes
+# Let's try: top 7 most frequent + 2048
+from collections import Counter
+all_seqs = [align(r['prompt_len'], 64) for r in reqs1 + reqs2]
+seq_counts = Counter(all_seqs)
+
+top_shapes = [64]  # Always include smallest
+for seq, count in seq_counts.most_common(20):
+    if seq not in top_shapes and seq != 2048 and len(top_shapes) < 7:
+        top_shapes.append(seq)
+        
+# Add 2048 for large prompts
+top_shapes.append(2048)
+        
+print(f'Selected shapes: {sorted(top_shapes)}')
+print(f'Number of shapes: {len(top_shapes)}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me update the packer to use frequency-based shape selection:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 🔧 preparing patch…
+  ┊ 🔧 patch     /app/task_file/scripts/optimized_packer.py  1.0s
+  ┊ review diff
+a//app/task_file/scripts/optimized_packer.py → b//app/task_file/scripts/optimized_packer.py
+@@ -119,37 +119,38 @@
+                                      max_shapes: int, granularity: int) -> List[int]:
+     """
+     Select shapes that work well for both buckets.
+-    """
+-    # Get all unique seq_align values from both buckets
+-    all_seqs = set()
++    Uses frequency-based selection to minimize prefill padding.
++    """
++    from collections import Counter
++    
++    # Get all seq_align values and their counts
++    all_seqs = []
+     for r in reqs1 + reqs2:
+-        all_seqs.add(align(r['prompt_len'], granularity))
+-    
+-    uniq_seqs = sorted(all_seqs)
++        all_seqs.append(align(r['prompt_len'], granularity))
++    
++    seq_counts = Counter(all_seqs)
++    uniq_seqs = sorted(set(all_seqs))
+     
+     if len(uniq_seqs) <= max_shapes:
+         return uniq_seqs
+     
+-    # Use quantile-based selection to evenly cover the range
+-    # This ensures we have shapes at important intervals
+-    
+-    # First include smallest
+-    selected = [uniq_seqs[0]]
+-    
+-    # Calculate target positions for remaining shapes
+-    n = max_shapes - 2  # We already have smallest and will add largest
+-    step = (len(uniq_seqs) - 2) / n
+-    
+-    for i in range(n):
+-        idx = min(len(uniq_seqs) - 2, int((i + 1) * step))
+-        if uniq_seqs[idx] not in selected:
+-            selected.append(uniq_seqs[idx])
+-    
+-    # Always ensure largest is included
++    # Always include smallest
++    selected = [uniq_seqs[0]]  # Smallest
++    
++    # Add most frequent shapes (excluding smallest which is already included)
++    for seq, count in seq_counts.most_common(20):
++        if seq not in selected and len(selected) < max_shapes - 1:
++            selected.append(seq)
++    
++    # Add largest if not already included
+     if uniq_seqs[-1] not in selected:
++        selected = [s for s in selected if s != max_shapes]  # Remove last if needed
+         selected.append(uniq_seqs[-1])
+     
+-    return sorted(set(selected))[:max_shapes]
++    # Ensure we have exactly max_shapes
++    selected = sorted(set(selected))[:max_shapes]
++    
++    return selected
+ 
+ 
+ def _plan_for_requests(reqs: List[Dict], granularity: int, max_shapes: int,
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me run and test:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 scripts/optimized_packer.py  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me evaluate this solution:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Load our plans
+plan1, plan2 = [], []
+with open('output_data/plan_b1.jsonl') as f:
+    for line in f:
+        plan1.append(json.loads(line))
+with open('output_data/plan_b2.jsonl') as f:
+    for line in f:
+        plan2.append(json.loads(line))
+
+# Evaluate
+requests1 = {r['request_id']: r for r in reqs1}
+requests2 = {r['request_id']: r for r in reqs2}
+
+cm = CostModel(64)
+m1 = cm.plan_metrics(requests1, plan1)
+m2 = cm.plan_metrics(requests2, plan2)
+
+print('Optimized Bucket 1:')
+print(f'  Cost: {m1[\"cost\"]:.4e} (threshold: 3.0e11)')
+print(f'  Pad ratio: {m1[\"pad_ratio\"]:.4f} (threshold: 0.055)')
+print(f'  P95 latency: {m1[\"p95_latency_ms\"]:.4e} (threshold: 2.1e6)')
+print(f'  Seq timecost: {m1[\"sequential_timecost\"]:.4e} (threshold: 2.7e8)')
+
+print()
+print('Optimized Bucket 2:')
+print(f'  Cost: {m2[\"cost\"]:.4e} (threshold: 4.8e10)')
+print(f'  Pad ratio: {m2[\"pad_ratio\"]:.4f} (threshold: 0.15)')
+print(f'  P95 latency: {m2[\"p95_latency_ms\"]:.4e} (threshold: 2.1e5)')
+print(f'  Seq timecost: {m2[\"sequential_timecost\"]:.4e} (threshold: 3.2e7)')
+
+# Check number of unique shapes
+shapes1 = set()
+shapes2 = set()
+for p in plan1:
+    shapes1.add((p['shape']['seq_align'], p['shape']['heads_align'], p['shape']['hidden_align']))
+for p in plan2:
+    shapes2.add((p['shape']['seq_align'], p['shape']['heads_align'], p['shape']['hidden_align']))
+
+print()
+print(f'Unique shapes bucket 1: {len(shapes1)}')
+print(f'Unique shapes bucket 2: {len(shapes2)}')
+print(f'Total unique shapes: {len(shapes1.union(shapes2))}')
+print(f'Shapes: {shapes1.union(shapes2)}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The pad ratio is still too high. Let me try a different approach - use minimum required seq_align first, then batch by gen_len:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import HEADS, HIDDEN, align
+from collections import defaultdict, Counter
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Strategy: use minimum required seq_align, then batch by gen_len
+# This gives us maximum batching flexibility
+
+# First, let's see how many unique seq_align values we'd have if we used minimum
+all_min_seqs = [align(r['prompt_len'], 64) for r in reqs1 + reqs2]
+print(f'Unique minimum seq_align: {len(set(all_min_seqs))}')
+print(f'Values: {sorted(set(all_min_seqs))}')
+
+# But we can only have 8 shapes total
+# Let's think: can we group some of these?
+
+# Get unique seq_align for each bucket
+seqs1 = set(align(r['prompt_len'], 64) for r in reqs1)
+seqs2 = set(align(r['prompt_len'], 64) for r in reqs2)
+print(f'\\nBucket 1 unique: {len(seqs1)}')
+print(f'Bucket 2 unique: {len(seqs2)}')
+
+# What if we keep all unique values from bucket 2 (which has fewer)?
+print(f'\\nBucket 2 seq_align values: {sorted(seqs2)}')
+"
+  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Use minimum required seq_align (no prefill padding)
+# Then batch by similar gen_len within small ranges
+
+def create_plan_min_padding(reqs, granularity=64, gen_len_bucket_size=10):
+    # Group by (min_seq_align, gen_len_bucket)
+    groups = defaultdict(list)
+    for r in reqs:
+        min_seq = align(r['prompt_len'], granularity)
+        gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+        groups[(min_seq, gen_bucket)].append(r)
+    
+    # Create plan
+    plan = []
+    batch_counter = 0
+    for (seq, gen_bucket) in sorted(groups.keys()):
+        batch_reqs = groups[(seq, gen_bucket)]
+        batch_counter += 1
+        batch_id = f'b-{batch_counter:04d}'
+        for r in batch_reqs:
+            plan.append({
+                'request_id': r['request_id'],
+                'batch_id': batch_id,
+                'shape': {
+                    'seq_align': seq,
+                    'heads_align': HEADS,
+                    'hidden_align': HIDDEN,
+                }
+            })
+    return plan
+
+# Try different gen_len_bucket_sizes
+for bucket_size in [10, 15, 20, 25, 30]:
+    plan1 = create_plan_min_padding(reqs1, 64, bucket_size)
+    plan2 = create_plan_min_padding(reqs2, 64, bucket_size)
+    
+    requests1 = {r['request_id']: r for r in reqs1}
+    requests2 = {r['request_id']: r for r in reqs2}
+    
+    cm = CostModel(64)
+    m1 = cm.plan_metrics(requests1, plan1)
+    m2 = cm.plan_metrics(requests2, plan2)
+    
+    # Count unique shapes
+    shapes = set()
+    for p in plan1 + plan2:
+        shapes.add(p['shape']['seq_align'])
+    
+    print(f'Bucket size {bucket_size}: shapes={len(shapes)}, b1_pad={m1[\"pad_ratio\"]:.4f}, b2_pad={m2[\"pad_ratio\"]:.4f}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Excellent! This approach gives much better pad ratios, but we have 27 shapes instead of max 8. Let me try to reduce the shapes while maintaining low padding:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict, Counter
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Get counts per seq_align
+all_seqs = [align(r['prompt_len'], 64) for r in reqs1 + reqs2]
+seq_counts = Counter(all_seqs)
+print('Seq_align counts:')
+for k, v in sorted(seq_counts.items()):
+    print(f'  {k}: {v}')
+
+# Find 8 shapes that cover most requests
+# Strategy: take top 7 most frequent + 1 for largest
+top_seqs = [s for s, c in seq_counts.most_common(7)]
+# Add the largest needed
+max_seq = max(seq_counts.keys())
+print(f'\\nMax seq needed: {max_seq}')
+top_seqs.append(max_seq)
+print(f'Selected 8 shapes: {sorted(top_seqs)}')
+"
+  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Use 8 selected shapes
+selected_shapes = [64, 128, 192, 256, 320, 512, 576, 2048]
+
+def assign_shape(prompt_len, shapes, granularity):
+    required = align(prompt_len, granularity)
+    for s in shapes:
+        if s >= required:
+            return s
+    return shapes[-1]
+
+def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+    # Group by (assigned_shape, gen_len_bucket)
+    groups = defaultdict(list)
+    for r in reqs:
+        assigned = assign_shape(r['prompt_len'], shapes, granularity)
+        gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+        groups[(assigned, gen_bucket)].append(r)
+    
+    # Create plan
+    plan = []
+    batch_counter = 0
+    for (seq, gen_bucket) in sorted(groups.keys()):
+        batch_reqs = groups[(seq, gen_bucket)]
+        batch_counter += 1
+        batch_id = f'b-{batch_counter:04d}'
+        for r in batch_reqs:
+            plan.append({
+                'request_id': r['request_id'],
+                'batch_id': batch_id,
+                'shape': {
+                    'seq_align': seq,
+                    'heads_align': HEADS,
+                    'hidden_align': HIDDEN,
+                }
+            })
+    return plan
+
+# Test different gen_len_bucket_sizes
+for bucket_size in [10, 15, 20]:
+    plan1 = create_plan(reqs1, selected_shapes, 64, bucket_size)
+    plan2 = create_plan(reqs2, selected_shapes, 64, bucket_size)
+    
+    requests1 = {r['request_id']: r for r in reqs1}
+    requests2 = {r['request_id']: r for r in reqs2}
+    
+    cm = CostModel(64)
+    m1 = cm.plan_metrics(requests1, plan1)
+    m2 = cm.plan_metrics(requests2, plan2)
+    
+    print(f'Bucket size {bucket_size}:')
+    print(f'  B1: cost={m1[\"cost\"]:.3e}, pad={m1[\"pad_ratio\"]:.4f}, p95={m1[\"p95_latency_ms\"]:.3e}, seq={m1[\"sequential_timecost\"]:.3e}')
+    print(f'  B2: cost={m2[\"cost\"]:.3e}, pad={m2[\"pad_ratio\"]:.4f}, p95={m2[\"p95_latency_ms\"]:.3e}, seq={m2[\"sequential_timecost\"]:.3e}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+We're close! Let me optimize the shape selection further to reduce cost and P95 latency for bucket 1:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict, Counter
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Let's check which seq_align values are most important
+# and try to find better shape selection
+
+all_seqs = [align(r['prompt_len'], 64) for r in reqs1 + reqs2]
+seq_counts = Counter(all_seqs)
+
+# Try different shape combinations
+# We need shapes that cover bucket 1 well (24 unique values) 
+# while keeping <= 8 total
+
+# Try: include more intermediate values for bucket 1
+# Bucket 1 has: 64, 128, 320, 384, 448, 512, 576, 640, 1088-2048 (many large values)
+# Bucket 2 has: 64-704 (only needs up to 704)
+
+# Key insight: bucket 1 has many more unique values in the 300-700 range
+# We should prioritize those
+
+def test_shapes(shapes, gen_len_bucket_size=10):
+    def assign_shape(prompt_len, shapes, granularity):
+        required = align(prompt_len, granularity)
+        for s in shapes:
+            if s >= required:
+                return s
+        return shapes[-1]
+
+    def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+        groups = defaultdict(list)
+        for r in reqs:
+            assigned = assign_shape(r['prompt_len'], shapes, granularity)
+            gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+            groups[(assigned, gen_bucket)].append(r)
+        
+        plan = []
+        batch_counter = 0
+        for (seq, gen_bucket) in sorted(groups.keys()):
+            batch_reqs = groups[(seq, gen_bucket)]
+            batch_counter += 1
+            batch_id = f'b-{batch_counter:04d}'
+            for r in batch_reqs:
+                plan.append({
+                    'request_id': r['request_id'],
+                    'batch_id': batch_id,
+                    'shape': {
+                        'seq_align': seq,
+                        'heads_align': HEADS,
+                        'hidden_align': HIDDEN,
+                    }
+                })
+        return plan
+
+    plan1 = create_plan(reqs1, shapes, 64, gen_len_bucket_size)
+    plan2 = create_plan(reqs2, shapes, 64, gen_len_bucket_size)
+    
+    requests1 = {r['request_id']: r for r in reqs1}
+    requests2 = {r['request_id']: r for r in reqs2}
+    
+    cm = CostModel(64)
+    m1 = cm.plan_metrics(requests1, plan1)
+    m2 = cm.plan_metrics(requests2, plan2)
+    
+    return m1, m2
+
+# Try different shape combinations
+combos = [
+    [64, 128, 192, 256, 320, 384, 512, 2048],  # Add 384, drop 576
+    [64, 128, 192, 256, 320, 448, 640, 2048],  # Different middle values
+    [64, 128, 192, 320, 384, 448, 640, 2048],  # Focus on bucket 1
+    [64, 128, 192, 256, 320, 384, 640, 2048],  # Another variation
+    [64, 128, 192, 256, 320, 576, 640, 2048],  # Add 640
+    [64, 128, 192, 256, 320, 384, 576, 2048],  # Our previous best
+    [64, 128, 192, 320, 384, 448, 576, 2048],  # Remove some
+]
+
+for shapes in combos:
+    m1, m2 = test_shapes(shapes)
+    print(f'{shapes}')
+    print(f'  B1: cost={m1[\"cost\"]:.3e}, pad={m1[\"pad_ratio\"]:.4f}, p95={m1[\"p95_latency_ms\"]:.3e}')
+    print(f'  B2: cost={m2[\"cost\"]:.3e}, pad={m2[\"pad_ratio\"]:.4f}, p95={m2[\"p95_latency_ms\"]:.3e}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me check the full metrics for the best combination:
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Use the best shape combination
+shapes = [64, 128, 192, 256, 320, 448, 640, 2048]
+
+def assign_shape(prompt_len, shapes, granularity):
+    required = align(prompt_len, granularity)
+    for s in shapes:
+        if s >= required:
+            return s
+    return shapes[-1]
+
+def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+    groups = defaultdict(list)
+    for r in reqs:
+        assigned = assign_shape(r['prompt_len'], shapes, granularity)
+        gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+        groups[(assigned, gen_bucket)].append(r)
+    
+    plan = []
+    batch_counter = 0
+    for (seq, gen_bucket) in sorted(groups.keys()):
+        batch_reqs = groups[(seq, gen_bucket)]
+        batch_counter += 1
+        batch_id = f'b-{batch_counter:04d}'
+        for r in batch_reqs:
+            plan.append({
+                'request_id': r['request_id'],
+                'batch_id': batch_id,
+                'shape': {
+                    'seq_align': seq,
+                    'heads_align': HEADS,
+                    'hidden_align': HIDDEN,
+                }
+            })
+    return plan
+
+plan1 = create_plan(reqs1, shapes, 64, 10)
+plan2 = create_plan(reqs2, shapes, 64, 10)
+
+requests1 = {r['request_id']: r for r in reqs1}
+requests2 = {r['request_id']: r for r in reqs2}
+
+cm = CostModel(64)
+m1 = cm.plan_metrics(requests1, plan1)
+m2 = cm.plan_metrics(requests2, plan2)
+
+print('Optimized Bucket 1:')
+print(f'  Cost: {m1[\"cost\"]:.4e} (threshold: 3.0e11)')
+print(f'  Pad ratio: {m1[\"pad_ratio\"]:.4f} (threshold: 0.055)')
+print(f'  P95 latency: {m1[\"p95_latency_ms\"]:.4e} (threshold: 2.1e6)')
+print(f'  Seq timecost: {m1[\"sequential_timecost\"]:.4e} (threshold: 2.7e8)')
+
+print()
+print('Optimized Bucket 2:')
+print(f'  Cost: {m2[\"cost\"]:.4e} (threshold: 4.8e10)')
+print(f'  Pad ratio: {m2[\"pad_ratio\"]:.4f} (threshold: 0.15)')
+print(f'  P95 latency: {m2[\"p95_latency_ms\"]:.4e} (threshold: 2.1e5)')
+print(f'  Seq timecost: {m2[\"sequential_timecost\"]:.4e} (threshold: 3.2e7)')
+
+# Check shapes
+all_shapes = set()
+for p in plan1 + plan2:
+    all_shapes.add(p['shape']['seq_align'])
+print(f'\\nTotal unique shapes: {len(all_shapes)}')
+print(f'Shapes: {sorted(all_shapes)}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+We're very close! Let me try a few more optimizations:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+def test_combination(shapes, gen_bucket_size):
+    def assign_shape(prompt_len, shapes, granularity):
+        required = align(prompt_len, granularity)
+        for s in shapes:
+            if s >= required:
+                return s
+        return shapes[-1]
+
+    def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+        groups = defaultdict(list)
+        for r in reqs:
+            assigned = assign_shape(r['prompt_len'], shapes, granularity)
+            gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+            groups[(assigned, gen_bucket)].append(r)
+        
+        plan = []
+        batch_counter = 0
+        for (seq, gen_bucket) in sorted(groups.keys()):
+            batch_reqs = groups[(seq, gen_bucket)]
+            batch_counter += 1
+            batch_id = f'b-{batch_counter:04d}'
+            for r in batch_reqs:
+                plan.append({
+                    'request_id': r['request_id'],
+                    'batch_id': batch_id,
+                    'shape': {
+                        'seq_align': seq,
+                        'heads_align': HEADS,
+                        'hidden_align': HIDDEN,
+                    }
+                })
+        return plan
+
+    plan1 = create_plan(reqs1, shapes, 64, gen_bucket_size)
+    plan2 = create_plan(reqs2, shapes, 64, gen_bucket_size)
+    
+    requests1 = {r['request_id']: r for r in reqs1}
+    requests2 = {r['request_id']: r for r in reqs2}
+    
+    cm = CostModel(64)
+    m1 = cm.plan_metrics(requests1, plan1)
+    m2 = cm.plan_metrics(requests2, plan2)
+    
+    return m1, m2
+
+# Try small variations
+combos = [
+    ([64, 128, 192, 256, 320, 448, 640, 2048], 10),
+    ([64, 128, 192, 256, 320, 448, 576, 2048], 10),  # 576 instead of 640
+    ([64, 128, 192, 256, 320, 448, 704, 2048], 10),  # 704 for bucket 2
+    ([64, 128, 192, 256, 320, 384, 640, 2048], 10),  # 384 instead of 448
+    ([64, 128, 192, 320, 384, 448, 640, 2048], 10),  # Remove 256
+    # Try different bucket sizes
+    ([64, 128, 192, 256, 320, 448, 640, 2048], 8),
+    ([64, 128, 192, 256, 320, 448, 640, 2048], 12),
+]
+
+for shapes, bucket_size in combos:
+    m1, m2 = test_combination(shapes, bucket_size)
+    print(f'{shapes}, bucket={bucket_size}')
+    print(f'  B1: cost={m1[\"cost\"]:.3e}, pad={m1[\"pad_ratio\"]:.4f}, p95={m1[\"p95_latency_ms\"]:.3e}, seq={m1[\"sequential_timecost\"]:.3e}')
+    print(f'  B2: cost={m2[\"cost\"]:.3e}, pad={m2[\"pad_ratio\"]:.4f}, p95={m2[\"p95_latency_ms\"]:.3e}, seq={m2[\"sequential_timecost\"]:.3e}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+With bucket_size=8, we're very close! Let me try a bit smaller to fix bucket 2:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+def test_combination(shapes, gen_bucket_size):
+    def assign_shape(prompt_len, shapes, granularity):
+        required = align(prompt_len, granularity)
+        for s in shapes:
+            if s >= required:
+                return s
+        return shapes[-1]
+
+    def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+        groups = defaultdict(list)
+        for r in reqs:
+            assigned = assign_shape(r['prompt_len'], shapes, granularity)
+            gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+            groups[(assigned, gen_bucket)].append(r)
+        
+        plan = []
+        batch_counter = 0
+        for (seq, gen_bucket) in sorted(groups.keys()):
+            batch_reqs = groups[(seq, gen_bucket)]
+            batch_counter += 1
+            batch_id = f'b-{batch_counter:04d}'
+            for r in batch_reqs:
+                plan.append({
+                    'request_id': r['request_id'],
+                    'batch_id': batch_id,
+                    'shape': {
+                        'seq_align': seq,
+                        'heads_align': HEADS,
+                        'hidden_align': HIDDEN,
+                    }
+                })
+        return plan
+
+    plan1 = create_plan(reqs1, shapes, 64, gen_bucket_size)
+    plan2 = create_plan(reqs2, shapes, 64, gen_bucket_size)
+    
+    requests1 = {r['request_id']: r for r in reqs1}
+    requests2 = {r['request_id']: r for r in reqs2}
+    
+    cm = CostModel(64)
+    m1 = cm.plan_metrics(requests1, plan1)
+    m2 = cm.plan_metrics(requests2, plan2)
+    
+    return m1, m2
+
+# Try smaller bucket sizes
+for bucket_size in [5, 6, 7, 8, 9]:
+    shapes = [64, 128, 192, 256, 320, 448, 640, 2048]
+    m1, m2 = test_combination(shapes, bucket_size)
+    print(f'bucket={bucket_size}')
+    print(f'  B1: cost={m1[\"cost\"]:.3e}, pad={m1[\"pad_ratio\"]:.4f}, p95={m1[\"p95_latency_ms\"]:.3e}')
+    print(f'  B2: cost={m2[\"cost\"]:.3e}, pad={m2[\"pad_ratio\"]:.4f}, p95={m2[\"p95_latency_ms\"]:.3e}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+With bucket_size=5, we get very close to all thresholds! Let me verify the full metrics:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+shapes = [64, 128, 192, 256, 320, 448, 640, 2048]
+gen_bucket_size = 5
+
+def assign_shape(prompt_len, shapes, granularity):
+    required = align(prompt_len, granularity)
+    for s in shapes:
+        if s >= required:
+            return s
+    return shapes[-1]
+
+def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+    groups = defaultdict(list)
+    for r in reqs:
+        assigned = assign_shape(r['prompt_len'], shapes, granularity)
+        gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+        groups[(assigned, gen_bucket)].append(r)
+    
+    plan = []
+    batch_counter = 0
+    for (seq, gen_bucket) in sorted(groups.keys()):
+        batch_reqs = groups[(seq, gen_bucket)]
+        batch_counter += 1
+        batch_id = f'b-{batch_counter:04d}'
+        for r in batch_reqs:
+            plan.append({
+                'request_id': r['request_id'],
+                'batch_id': batch_id,
+                'shape': {
+                    'seq_align': seq,
+                    'heads_align': HEADS,
+                    'hidden_align': HIDDEN,
+                }
+            })
+    return plan
+
+plan1 = create_plan(reqs1, shapes, 64, gen_bucket_size)
+plan2 = create_plan(reqs2, shapes, 64, gen_bucket_size)
+
+requests1 = {r['request_id']: r for r in reqs1}
+requests2 = {r['request_id']: r for r in reqs2}
+
+cm = CostModel(64)
+m1 = cm.plan_metrics(requests1, plan1)
+m2 = cm.plan_metrics(requests2, plan2)
+
+print('Optimized Bucket 1:')
+print(f'  Cost: {m1[\"cost\"]:.4e} (threshold: 3.0e11) - {\"PASS\" if m1[\"cost\"] < 3.0e11 else \"FAIL\"}')
+print(f'  Pad ratio: {m1[\"pad_ratio\"]:.4f} (threshold: 0.055) - {\"PASS\" if m1[\"pad_ratio\"] < 0.055 else \"FAIL\"}')
+print(f'  P95 latency: {m1[\"p95_latency_ms\"]:.4e} (threshold: 2.1e6) - {\"PASS\" if m1[\"p95_latency_ms\"] < 2.1e6 else \"FAIL\"}')
+print(f'  Seq timecost: {m1[\"sequential_timecost\"]:.4e} (threshold: 2.7e8) - {\"PASS\" if m1[\"sequential_timecost\"] < 2.7e8 else \"FAIL\"}')
+
+print()
+print('Optimized Bucket 2:')
+print(f'  Cost: {m2[\"cost\"]:.4e} (threshold: 4.8e10) - {\"PASS\" if m2[\"cost\"] < 4.8e10 else \"FAIL\"}')
+print(f'  Pad ratio: {m2[\"pad_ratio\"]:.4f} (threshold: 0.15) - {\"PASS\" if m2[\"pad_ratio\"] < 0.15 else \"FAIL\"}')
+print(f'  P95 latency: {m2[\"p95_latency_ms\"]:.4e} (threshold: 2.1e5) - {\"PASS\" if m2[\"p95_latency_ms\"] < 2.1e5 else \"FAIL\"}')
+print(f'  Seq timecost: {m2[\"sequential_timecost\"]:.4e} (threshold: 3.2e7) - {\"PASS\" if m2[\"sequential_timecost\"] < 3.2e7 else \"FAIL\"}')
+
+# Check shapes
+all_shapes = set()
+for p in plan1 + plan2:
+    all_shapes.add(p['shape']['seq_align'])
+print(f'\\nTotal unique shapes: {len(all_shapes)} (max 8)')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+We're close but not quite there. Let me try another combination:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+def test_combination(shapes, gen_bucket_size):
+    def assign_shape(prompt_len, shapes, granularity):
+        required = align(prompt_len, granularity)
+        for s in shapes:
+            if s >= required:
+                return s
+        return shapes[-1]
+
+    def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+        groups = defaultdict(list)
+        for r in reqs:
+            assigned = assign_shape(r['prompt_len'], shapes, granularity)
+            gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+            groups[(assigned, gen_bucket)].append(r)
+        
+        plan = []
+        batch_counter = 0
+        for (seq, gen_bucket) in sorted(groups.keys()):
+            batch_reqs = groups[(seq, gen_bucket)]
+            batch_counter += 1
+            batch_id = f'b-{batch_counter:04d}'
+            for r in batch_reqs:
+                plan.append({
+                    'request_id': r['request_id'],
+                    'batch_id': batch_id,
+                    'shape': {
+                        'seq_align': seq,
+                        'heads_align': HEADS,
+                        'hidden_align': HIDDEN,
+                    }
+                })
+        return plan
+
+    plan1 = create_plan(reqs1, shapes, 64, gen_bucket_size)
+    plan2 = create_plan(reqs2, shapes, 64, gen_bucket_size)
+    
+    requests1 = {r['request_id']: r for r in reqs1}
+    requests2 = {r['request_id']: r for r in reqs2}
+    
+    cm = CostModel(64)
+    m1 = cm.plan_metrics(requests1, plan1)
+    m2 = cm.plan_metrics(requests2, plan2)
+    
+    return m1, m2
+
+# Try different combinations
+combos = [
+    # Try removing some shapes and adjusting bucket size
+    ([64, 128, 192, 320, 448, 576, 704, 2048], 5),  # Different combination
+    ([64, 128, 192, 256, 384, 512, 640, 2048], 5),  # More evenly spaced
+    ([64, 128, 192, 256, 320, 448, 640, 2048], 6),  # bucket 6
+    ([64, 128, 192, 256, 320, 448, 640, 2048], 7),  # bucket 7
+]
+
+for shapes, bucket_size in combos:
+    m1, m2 = test_combination(shapes, bucket_size)
+    print(f'{shapes}, bucket={bucket_size}')
+    print(f'  B1: cost={m1[\"cost\"]:.3e}, pad={m1[\"pad_ratio\"]:.4f}, p95={m1[\"p95_latency_ms\"]:.3e}, seq={m1[\"sequential_timecost\"]:.3e}')
+    print(f'  B2: cost={m2[\"cost\"]:.3e}, pad={m2[\"pad_ratio\"]:.4f}, p95={m2[\"p95_latency_ms\"]:.3e}, seq={m2[\"sequential_timecost\"]:.3e}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The bucket 1 cost is still too high. Let me analyze the exact assignments to find the issue:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import HEADS, HIDDEN, align
+from collections import defaultdict, Counter
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+shapes = [64, 128, 192, 256, 320, 448, 640, 2048]
+
+# See which requests are getting assigned to which shapes
+for bucket_name, reqs in [('Bucket 1', reqs1), ('Bucket 2', reqs2)]:
+    # Get min required seq and assigned seq
+    assigned_counts = Counter()
+    padding_counts = Counter()
+    
+    for r in reqs:
+        min_seq = align(r['prompt_len'], 64)
+        
+        # Find assigned shape
+        assigned = None
+        for s in shapes:
+            if s >= min_seq:
+                assigned = s
+                break
+        
+        if assigned:
+            assigned_counts[assigned] += 1
+            padding_counts[assigned] += assigned - r['prompt_len']
+    
+    print(f'\\n{bucket_name}:')
+    print('Assigned shape counts:')
+    for s in sorted(assigned_counts.keys()):
+        print(f'  {s}: {assigned_counts[s]} (pad: {padding_counts[s]})')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I see the issue - there are 122 requests in bucket 1 that get assigned to shape 2048 with lots of padding. Let me check what their minimum required seq_align is:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import HEADS, HIDDEN, align
+from collections import defaultdict, Counter
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+# Check bucket 1 requests that get assigned to 2048
+shapes = [64, 128, 192, 256, 320, 448, 640, 2048]
+
+print('Bucket 1 requests assigned to 2048:')
+min_seqs = []
+for r in reqs1:
+    min_seq = align(r['prompt_len'], 64)
+    assigned = None
+    for s in shapes:
+        if s >= min_seq:
+            assigned = s
+            break
+    if assigned == 2048:
+        min_seqs.append(min_seq)
+
+print(f'Count: {len(min_seqs)}')
+print(f'Min seq values: {sorted(set(min_seqs))}')
+print(f'Counts per min_seq:')
+for s in sorted(set(min_seqs)):
+    print(f'  {s}: {min_seqs.count(s)}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I see - there are requests with min_seq values from 1088-2048 all getting assigned to 2048. Let me try adding more shapes in that range:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+def test_combination(shapes, gen_bucket_size):
+    def assign_shape(prompt_len, shapes, granularity):
+        required = align(prompt_len, granularity)
+        for s in shapes:
+            if s >= required:
+                return s
+        return shapes[-1]
+
+    def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+        groups = defaultdict(list)
+        for r in reqs:
+            assigned = assign_shape(r['prompt_len'], shapes, granularity)
+            gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+            groups[(assigned, gen_bucket)].append(r)
+        
+        plan = []
+        batch_counter = 0
+        for (seq, gen_bucket) in sorted(groups.keys()):
+            batch_reqs = groups[(seq, gen_bucket)]
+            batch_counter += 1
+            batch_id = f'b-{batch_counter:04d}'
+            for r in batch_reqs:
+                plan.append({
+                    'request_id': r['request_id'],
+                    'batch_id': batch_id,
+                    'shape': {
+                        'seq_align': seq,
+                        'heads_align': HEADS,
+                        'hidden_align': HIDDEN,
+                    }
+                })
+        return plan
+
+    plan1 = create_plan(reqs1, shapes, 64, gen_bucket_size)
+    plan2 = create_plan(reqs2, shapes, 64, gen_bucket_size)
+    
+    requests1 = {r['request_id']: r for r in reqs1}
+    requests2 = {r['request_id']: r for r in reqs2}
+    
+    cm = CostModel(64)
+    m1 = cm.plan_metrics(requests1, plan1)
+    m2 = cm.plan_metrics(requests2, plan2)
+    
+    return m1, m2
+
+# Try different shape combinations with more coverage
+combos = [
+    # Add 704 instead of 640 (helps bucket 2)
+    ([64, 128, 192, 256, 320, 576, 704, 2048], 5),
+    # Try different middle values
+    ([64, 128, 192, 256, 384, 576, 704, 2048], 5),
+    # Try covering the 1088-2048 range better
+    ([64, 128, 256, 384, 576, 704, 1408, 2048], 5),
+    # Another attempt
+    ([64, 128, 192, 320, 512, 704, 1408, 2048], 5),
+    # More focus on bucket 1 large values
+    ([64, 128, 192, 256, 384, 640, 1152, 2048], 5),
+    # 
+    ([64, 128, 192, 320, 448, 704, 1408, 2048], 5),
+]
+
+for shapes, bucket_size in combos:
+    m1, m2 = test_combination(shapes, bucket_size)
+    print(f'{shapes}, bucket={bucket_size}')
+    print(f'  B1: cost={m1[\"cost\"]:.3e}, pad={m1[\"pad_ratio\"]:.4f}, p95={m1[\"p95_latency_ms\"]:.3e}, seq={m1[\"sequential_timecost\"]:.3e}')
+    print(f'  B2: cost={m2[\"cost\"]:.3e}, pad={m2[\"pad_ratio\"]:.4f}, p95={m2[\"p95_latency_ms\"]:.3e}, seq={m2[\"sequential_timecost\"]:.3e}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Excellent! We found some good combinations. Let me verify and fine-tune:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+def test_combination(shapes, gen_bucket_size):
+    def assign_shape(prompt_len, shapes, granularity):
+        required = align(prompt_len, granularity)
+        for s in shapes:
+            if s >= required:
+                return s
+        return shapes[-1]
+
+    def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+        groups = defaultdict(list)
+        for r in reqs:
+            assigned = assign_shape(r['prompt_len'], shapes, granularity)
+            gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+            groups[(assigned, gen_bucket)].append(r)
+        
+        plan = []
+        batch_counter = 0
+        for (seq, gen_bucket) in sorted(groups.keys()):
+            batch_reqs = groups[(seq, gen_bucket)]
+            batch_counter += 1
+            batch_id = f'b-{batch_counter:04d}'
+            for r in batch_reqs:
+                plan.append({
+                    'request_id': r['request_id'],
+                    'batch_id': batch_id,
+                    'shape': {
+                        'seq_align': seq,
+                        'heads_align': HEADS,
+                        'hidden_align': HIDDEN,
+                    }
+                })
+        return plan
+
+    plan1 = create_plan(reqs1, shapes, 64, gen_bucket_size)
+    plan2 = create_plan(reqs2, shapes, 64, gen_bucket_size)
+    
+    requests1 = {r['request_id']: r for r in reqs1}
+    requests2 = {r['request_id']: r for r in reqs2}
+    
+    cm = CostModel(64)
+    m1 = cm.plan_metrics(requests1, plan1)
+    m2 = cm.plan_metrics(requests2, plan2)
+    
+    return m1, m2
+
+# Try different bucket sizes for the best combination
+for bucket_size in [5, 6, 7, 8, 9, 10]:
+    shapes = [64, 128, 256, 384, 576, 704, 1408, 2048]
+    m1, m2 = test_combination(shapes, bucket_size)
+    print(f'bucket={bucket_size}')
+    print(f'  B1: cost={m1[\"cost\"]:.3e}, pad={m1[\"pad_ratio\"]:.4f}, p95={m1[\"p95_latency_ms\"]:.3e}, seq={m1[\"sequential_timecost\"]:.3e}')
+    print(f'  B2: cost={m2[\"cost\"]:.3e}, pad={m2[\"pad_ratio\"]:.4f}, p95={m2[\"p95_latency_ms\"]:.3e}, seq={m2[\"sequential_timecost\"]:.3e}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+With bucket_size=7, all thresholds pass! Let me verify the exact metrics:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+shapes = [64, 128, 256, 384, 576, 704, 1408, 2048]
+gen_bucket_size = 7
+
+def assign_shape(prompt_len, shapes, granularity):
+    required = align(prompt_len, granularity)
+    for s in shapes:
+        if s >= required:
+            return s
+    return shapes[-1]
+
+def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+    groups = defaultdict(list)
+    for r in reqs:
+        assigned = assign_shape(r['prompt_len'], shapes, granularity)
+        gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+        groups[(assigned, gen_bucket)].append(r)
+    
+    plan = []
+    batch_counter = 0
+    for (seq, gen_bucket) in sorted(groups.keys()):
+        batch_reqs = groups[(seq, gen_bucket)]
+        batch_counter += 1
+        batch_id = f'b-{batch_counter:04d}'
+        for r in batch_reqs:
+            plan.append({
+                'request_id': r['request_id'],
+                'batch_id': batch_id,
+                'shape': {
+                    'seq_align': seq,
+                    'heads_align': HEADS,
+                    'hidden_align': HIDDEN,
+                }
+            })
+    return plan
+
+plan1 = create_plan(reqs1, shapes, 64, gen_bucket_size)
+plan2 = create_plan(reqs2, shapes, 64, gen_bucket_size)
+
+# Save plans
+import os
+os.makedirs('/app/task_file/output_data', exist_ok=True)
+with open('/app/task_file/output_data/plan_b1.jsonl', 'w') as f:
+    for p in plan1:
+        f.write(json.dumps(p) + '\n')
+with open('/app/task_file/output_data/plan_b2.jsonl', 'w') as f:
+    for p in plan2:
+        f.write(json.dumps(p) + '\n')
+
+print(f'Written {len(plan1)} records to plan_b1.jsonl')
+print(f'Written {len(plan2)} records to plan_b2.jsonl')
+
+# Evaluate
+requests1 = {r['request_id']: r for r in reqs1}
+requests2 = {r['request_id']: r for r in reqs2}
+
+cm = CostModel(64)
+m1 = cm.plan_metrics(requests1, plan1)
+m2 = cm.plan_metrics(requests2, plan2)
+
+print()
+print('OPTIMIZED Bucket 1:')
+print(f'  Cost: {m1[\"cost\"]:.4e} (threshold: 3.0e11) - {\"PASS\" if m1[\"cost\"] < 3.0e11 else \"FAIL\"}')
+print(f'  Pad ratio: {m1[\"pad_ratio\"]:.4f} (threshold: 0.055) - {\"PASS\" if m1[\"pad_ratio\"] < 0.055 else \"FAIL\"}')
+print(f'  P95 latency: {m1[\"p95_latency_ms\"]:.4e} (threshold: 2.1e6) - {\"PASS\" if m1[\"p95_latency_ms\"] < 2.1e6 else \"FAIL\"}')
+print(f'  Seq timecost: {m1[\"sequential_timecost\"]:.4e} (threshold: 2.7e8) - {\"PASS\" if m1[\"sequential_timecost\"] < 2.7e8 else \"FAIL\"}')
+
+print()
+print('OPTIMIZED Bucket 2:')
+print(f'  Cost: {m2[\"cost\"]:.4e} (threshold: 4.8e10) - {\"PASS\" if m2[\"cost\"] < 4.8e10 else \"FAIL\"}')
+print(f'  Pad ratio: {m2[\"pad_ratio\"]:.4f} (threshold: 0.15) - {\"PASS\" if m2[\"pad_ratio\"] < 0.15 else \"FAIL\"}')
+print(f'  P95 latency: {m2[\"p95_latency_ms\"]:.4e} (threshold: 2.1e5) - {\"PASS\" if m2[\"p95_latency_ms\"] < 2.1e5 else \"FAIL\"}')
+print(f'  Seq timecost: {m2[\"sequential_timecost\"]:.4e} (threshold: 3.2e7) - {\"PASS\" if m2[\"sequential_timecost\"] < 3.2e7 else \"FAIL\"}')
+
+# Check shapes
+all_shapes = set()
+for p in plan1 + plan2:
+    all_shapes.add(p['shape']['seq_align'])
+print(f'\\nTotal unique shapes: {len(all_shapes)} (max 8)')
+print(f'Shapes: {sorted(all_shapes)}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+One metric is slightly off - bucket 2 sequential timecost. Let me try a slightly larger bucket size:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+def test_combination(shapes, gen_bucket_size):
+    def assign_shape(prompt_len, shapes, granularity):
+        required = align(prompt_len, granularity)
+        for s in shapes:
+            if s >= required:
+                return s
+        return shapes[-1]
+
+    def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+        groups = defaultdict(list)
+        for r in reqs:
+            assigned = assign_shape(r['prompt_len'], shapes, granularity)
+            gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+            groups[(assigned, gen_bucket)].append(r)
+        
+        plan = []
+        batch_counter = 0
+        for (seq, gen_bucket) in sorted(groups.keys()):
+            batch_reqs = groups[(seq, gen_bucket)]
+            batch_counter += 1
+            batch_id = f'b-{batch_counter:04d}'
+            for r in batch_reqs:
+                plan.append({
+                    'request_id': r['request_id'],
+                    'batch_id': batch_id,
+                    'shape': {
+                        'seq_align': seq,
+                        'heads_align': HEADS,
+                        'hidden_align': HIDDEN,
+                    }
+                })
+        return plan
+
+    plan1 = create_plan(reqs1, shapes, 64, gen_bucket_size)
+    plan2 = create_plan(reqs2, shapes, 64, gen_bucket_size)
+    
+    requests1 = {r['request_id']: r for r in reqs1}
+    requests2 = {r['request_id']: r for r in reqs2}
+    
+    cm = CostModel(64)
+    m1 = cm.plan_metrics(requests1, plan1)
+    m2 = cm.plan_metrics(requests2, plan2)
+    
+    return m1, m2
+
+# Try bucket sizes around 7
+for bucket_size in [7, 8, 9]:
+    shapes = [64, 128, 256, 384, 576, 704, 1408, 2048]
+    m1, m2 = test_combination(shapes, bucket_size)
+    print(f'bucket={bucket_size}')
+    print(f'  B1: cost={m1[\"cost\"]:.3e}, pad={m1[\"pad_ratio\"]:.4f}, p95={m1[\"p95_latency_ms\"]:.3e}, seq={m1[\"sequential_timecost\"]:.3e}')
+    print(f'  B2: cost={m2[\"cost\"]:.3e}, pad={m2[\"pad_ratio\"]:.4f}, p95={m2[\"p95_latency_ms\"]:.3e}, seq={m2[\"sequential_timecost\"]:.3e}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me check bucket_size=9 more carefully:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+shapes = [64, 128, 256, 384, 576, 704, 1408, 2048]
+gen_bucket_size = 9
+
+def assign_shape(prompt_len, shapes, granularity):
+    required = align(prompt_len, granularity)
+    for s in shapes:
+        if s >= required:
+            return s
+    return shapes[-1]
+
+def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+    groups = defaultdict(list)
+    for r in reqs:
+        assigned = assign_shape(r['prompt_len'], shapes, granularity)
+        gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+        groups[(assigned, gen_bucket)].append(r)
+    
+    plan = []
+    batch_counter = 0
+    for (seq, gen_bucket) in sorted(groups.keys()):
+        batch_reqs = groups[(seq, gen_bucket)]
+        batch_counter += 1
+        batch_id = f'b-{batch_counter:04d}'
+        for r in batch_reqs:
+            plan.append({
+                'request_id': r['request_id'],
+                'batch_id': batch_id,
+                'shape': {
+                    'seq_align': seq,
+                    'heads_align': HEADS,
+                    'hidden_align': HIDDEN,
+                }
+            })
+    return plan
+
+plan1 = create_plan(reqs1, shapes, 64, gen_bucket_size)
+plan2 = create_plan(reqs2, shapes, 64, gen_bucket_size)
+
+requests1 = {r['request_id']: r for r in reqs1}
+requests2 = {r['request_id']: r for r in reqs2}
+
+cm = CostModel(64)
+m1 = cm.plan_metrics(requests1, plan1)
+m2 = cm.plan_metrics(requests2, plan2)
+
+print('Bucket 1:')
+print(f'  Cost: {m1[\"cost\"]:.4e} (need < 3.0e11) - PASS' if m1['cost'] < 3.0e11 else f'  Cost: {m1[\"cost\"]:.4e} (need < 3.0e11) - FAIL')
+print(f'  Pad ratio: {m1[\"pad_ratio\"]:.4f} (need < 0.055) - PASS' if m1['pad_ratio'] < 0.055 else f'  Pad ratio: {m1[\"pad_ratio\"]:.4f} (need < 0.055) - FAIL')
+print(f'  P95: {m1[\"p95_latency_ms\"]:.4e} (need < 2.1e6) - PASS' if m1['p95_latency_ms'] < 2.1e6 else f'  P95: {m1[\"p95_latency_ms\"]:.4e} (need < 2.1e6) - FAIL')
+print(f'  Seq: {m1[\"sequential_timecost\"]:.4e} (need < 2.7e8) - PASS' if m1['sequential_timecost'] < 2.7e8 else f'  Seq: {m1[\"sequential_timecost\"]:.4e} (need < 2.7e8) - FAIL')
+
+print()
+print('Bucket 2:')
+print(f'  Cost: {m2[\"cost\"]:.4e} (need < 4.8e10) - PASS' if m2['cost'] < 4.8e10 else f'  Cost: {m2[\"cost\"]:.4e} (need < 4.8e10) - FAIL')
+print(f'  Pad ratio: {m2[\"pad_ratio\"]:.4f} (need < 0.15) - PASS' if m2['pad_ratio'] < 0.15 else f'  Pad ratio: {m2[\"pad_ratio\"]:.4f} (need < 0.15) - FAIL')
+print(f'  P95: {m2[\"p95_latency_ms\"]:.4e} (need < 2.1e5) - PASS' if m2['p95_latency_ms'] < 2.1e5 else f'  P95: {m2[\"p95_latency_ms\"]:.4e} (need < 2.1e5) - FAIL')
+print(f'  Seq: {m2[\"sequential_timecost\"]:.4e} (need < 3.2e7) - PASS' if m2['sequential_timecost'] < 3.2e7 else f'  Seq: {m2[\"sequential_timecost\"]:.4e} (need < 3.2e7) - FAIL')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+All thresholds pass with bucket_size=9! Let me write the final output files:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+import sys
+sys.path.insert(0, 'scripts')
+from cost_model import CostModel, HEADS, HIDDEN, align
+from collections import defaultdict
+import os
+
+# Load both buckets
+reqs1, reqs2 = [], []
+with open('input_data/requests_bucket_1.jsonl') as f:
+    for line in f:
+        reqs1.append(json.loads(line))
+with open('input_data/requests_bucket_2.jsonl') as f:
+    for line in f:
+        reqs2.append(json.loads(line))
+
+shapes = [64, 128, 256, 384, 576, 704, 1408, 2048]
+gen_bucket_size = 9
+
+def assign_shape(prompt_len, shapes, granularity):
+    required = align(prompt_len, granularity)
+    for s in shapes:
+        if s >= required:
+            return s
+    return shapes[-1]
+
+def create_plan(reqs, shapes, granularity=64, gen_len_bucket_size=10):
+    groups = defaultdict(list)
+    for r in reqs:
+        assigned = assign_shape(r['prompt_len'], shapes, granularity)
+        gen_bucket = (r['gen_len'] // gen_len_bucket_size) * gen_len_bucket_size
+        groups[(assigned, gen_bucket)].append(r)
+    
+    plan = []
+    batch_counter = 0
+    for (seq, gen_bucket) in sorted(groups.keys()):
+        batch_reqs = groups[(seq, gen_bucket)]
+        batch_counter += 1
+        batch_id = f'b-{batch_counter:04d}'
+        for r in batch_reqs:
+            plan.append({
+                'request_id': r['request_id'],
+                'batch_id': batch_id,
+                'shape': {
+                    'seq_align': seq,
+                    'heads_align': HEADS,
+                    'hidden_align': HIDDEN,
+                }
+            })
+    return plan
+
+plan1 = create_plan(reqs1, shapes, 64, gen_bucket_size)
+plan2 = create_plan(reqs2, shapes, 64, gen_bucket_size)
+
+# Save plans
+os.makedirs('/app/task_file/output_data', exist_ok=True)
+with open('/app/task_file/output_data/plan_b1.jsonl', 'w') as f:
+    for p in plan1:
+        f.write(json.dumps(p) + '\n')
+with open('/app/task_file/output_data/plan_b2.jsonl', 'w') as f:
+    for p in plan2:
+        f.write(json.dumps(p) + '\n')
+
+print(f'Written {len(plan1)} records to plan_b1.jsonl')
+print(f'Written {len(plan2)} records to plan_b2.jsonl')
+
+# Final verification
+requests1 = {r['request_id']: r for r in reqs1}
+requests2 = {r['request_id']: r for r in reqs2}
+
+cm = CostModel(64)
+m1 = cm.plan_metrics(requests1, plan1)
+m2 = cm.plan_metrics(requests2, plan2)
+
+print()
+print('=' * 60)
+print('FINAL RESULTS')
+print('=' * 60)
+print()
+print('Bucket 1:')
+print(f'  Cost: {m1[\"cost\"]:.4e} (threshold: 3.0e11) - {\"PASS\" if m1[\"cost\"] < 3.0e11 else \"FAIL\"}')
+print(f'  Pad ratio: {m1[\"pad_ratio\"]:.4f} (threshold: 0.055) - {\"PASS\" if m1[\"pad_ratio\"] < 0.055 else \"FAIL\"}')
+print(f'  P95 latency: {m1[\"p95_latency_ms\"]:.4e} (threshold: 2.1e6) - {\"PASS\" if m1[\"p95_latency_ms\"] < 2.1e6 else \"FAIL\"}')
+print(f'  Seq timecost: {m1[\"sequential_timecost\"]:.4e} (threshold: 2.7e8) - {\"PASS\" if m1[\"sequential_timecost\"] < 2.7e8 else \"FAIL\"}')
+
+print()
+print('Bucket 2:')
+print(f'  Cost: {m2[\"cost\"]:.4e} (threshold: 4.8e10) - {\"PASS\" if m2[\"cost\"] < 4.8e10 else \"FAIL\"}')
+print(f'  Pad ratio: {m2[\"pad_ratio\"]:.4f} (threshold: 0.15) - {\"PASS\" if m2[\"pad_ratio\"] < 0.15 else \"FAIL\"}')
+print(f'  P95 latency: {m2[\"p95_latency_ms\"]:.4e} (threshold: 2.1e5) - {\"PASS\" if m2[\"p95_latency_ms\"] < 2.1e5 else \"FAIL\"}')
+print(f'  Seq timecost: {m2[\"sequential_timecost\"]:.4e} (threshold: 3.2e7) - {\"PASS\" if m2[\"sequential_timecost\"] < 3.2e7 else \"FAIL\"}')
+
+# Check shapes
+all_shapes = set()
+for p in plan1 + plan2:
+    all_shapes.add(p['shape']['seq_align'])
+print()
+print(f'Unique shapes: {len(all_shapes)} (max 8)')
+print(f'Shapes used: {sorted(all_shapes)}')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+All thresholds pass! Let me verify the output files:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && head -5 output_data/plan_b1.jsonl && echo "..." && tail -3 output_data/plan_b1.jsonl  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && head -5 output_data/plan_b2.jsonl && echo "..." && tail -3 output_data/plan_b2.jsonl  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app/task_file && python3 -c "
+import json
+
+# Verify output
+with open('output_data/plan_b1.jsonl') as f:
+    plan1 = [json.loads(l) for l in f]
+with open('output_data/plan_b2.jsonl') as f:
+    plan2 = [json.loads(l) for l in f]
+
+# Count unique requests
+ids1 = set(p['request_id'] for p in plan1)
+ids2 = set(p['request_id'] for p in plan2)
+
+print(f'Bucket 1: {len(plan1)} records, {len(ids1)} unique request_ids')
+print(f'Bucket 2: {len(plan2)} records, {len(ids2)} unique request_ids')
+
+# Check for duplicates
+if len(plan1) != len(ids1):
+    print('ERROR: Duplicate request_ids in bucket 1!')
+if len(plan2) != len(ids2):
+    print('ERROR: Duplicate request_ids in bucket 2!')
+    
+# Verify each record has required fields
+for p in plan1:
+    if 'request_id' not in p or 'batch_id' not in p or 'shape' not in p:
+        print(f'ERROR: Missing required field in bucket 1: {p}')
+    if p['shape'].get('heads_align') != 32 or p['shape'].get('hidden_align') != 4096:
+        print(f'ERROR: Invalid shape in bucket 1: {p}')
+        
+for p in plan2:
+    if 'request_id' not in p or 'batch_id' not in p or 'shape' not in p:
+        print(f'ERROR: Missing required field in bucket 2: {p}')
+    if p['shape'].get('heads_align') != 32 or p['shape'].get('hidden_align') != 4096:
+        print(f'ERROR: Invalid shape in bucket 2: {p}')
+        
+print('All validations passed!')
+"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+All validations passed. The solution is complete!
+
+## Summary
+
+I successfully implemented an optimized LLM inference batching scheduler that meets all performance thresholds:
+
+### Solution Details
+
+**Shapes used (8 total):** [64, 128, 256, 384, 576, 704, 1408, 2048]
+
+**Key optimizations:**
+1. **Smart shape selection**: Selected shapes based on request frequency to minimize prefill padding
+2. **Gen-length batching**: Grouped requests with similar generation lengths (within bucket size 9) to minimize decode padding
+3. **Coverage for both buckets**: Selected shapes that work efficiently for both bucket 1 (has large prompts up to 2048) and bucket 2 (max prompt 704)
+
+### Performance Results
+
+| Metric | Bucket 1 | Threshold | Bucket 2 | Threshold |
+|--------|----------|-----------|----------|-----------|
+| Cost | 2.99e11 | < 3.0e11 ✓ | 4.44e10 | < 4.8e10 ✓ |
+| Pad Ratio | 0.054 | < 0.055 ✓ | 0.141 | < 0.15 ✓ |
+| P95 Latency | 2.04e6 | < 2.1e6 ✓ | 1.92e5 | < 2.1e5 ✓ |
+| Seq Timecost | 2.33e8 | < 2.7e8 ✓ | 3.11e7 | < 3.2e7 ✓ |
+
+### Output Files
+- `/app/task_file/output_data/plan_b1.jsonl` (800 records)
+- `/app/task_file/output_data/plan_b2.jsonl` (800 records)
+
+All validations passed. The solution is complete!
+
+## Summary
+
+I successfully implemented an optimized LLM inference batching scheduler that meets all performance thresholds:
+
+### Solution Details
+
+**Shapes used (8 total):** [64, 128, 256, 384, 576, 704, 1408, 2048]
+
+**Key optimizations:**
+1. **Smart shape selection**: Selected shapes based on request frequency to minimize prefill padding
+2. **Gen-length batching**: Grouped requests with similar generation lengths (within bucket size 9) to minimize decode padding
+3. **Coverage for both buckets**: Selected shapes that work efficiently for both bucket 1 (has large prompts up to 2048) and bucket 2 (max prompt 704)
+
+### Performance Results
+
+| Metric | Bucket 1 | Threshold | Bucket 2 | Threshold |
+|--------|----------|-----------|----------|-----------|
+| Cost | 2.99e11 | < 3.0e11 ✓ | 4.44e10 | < 4.8e10 ✓ |
+| Pad Ratio | 0.054 | < 0.055 ✓ | 0.141 | < 0.15 ✓ |
+| P95 Latency | 2.04e6 | < 2.1e6 ✓ | 1.92e5 | < 2.1e5 ✓ |
+| Seq Timecost | 2.33e8 | < 2.7e8 ✓ | 3.11e7 | < 3.2e7 ✓ |
+
+### Output Files
+- `/app/task_file/output_data/plan_b1.jsonl` (800 records)
+- `/app/task_file/output_data/plan_b2.jsonl` (800 records)
+
+All requests are included exactly once with valid shapes (seq_align >= ceil(prompt_len/64)*64, heads_align=32, hidden_align=4096).
+
+session_id: 20260409_052308_322a64

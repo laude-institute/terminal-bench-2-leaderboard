@@ -1,0 +1,277 @@
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I'll set up the Git server with SSH, Nginx with HTTPS, and configure the post-receive hook for automatic deployment. Let me start by checking the environment.
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         whoami && pwd && ls -la  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which sshd nginx git openssl && cat /etc/os-release | head -3  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me set up the entire system step by step.
+
+**Step 1: Create git user and set password**
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         useradd -m -s /bin/bash git && echo "git:password" | chpasswd && echo "Git user created"  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+**Step 2: Configure SSH server for password authentication**
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cat /etc/ssh/sshd_config | head -50  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         mkdir -p /etc/ssh/sshd_config.d && echo -e "PasswordAuthentication yes\nPermitRootLogin yes" > /etc/ssh/sshd_config.d/password_auth.conf && cat /etc/ssh/sshd_config.d/password_auth.conf  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+**Step 3: Generate SSH host keys and start SSH server**
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ssh-keygen -A 2>/dev/null; ls -la /etc/ssh/ssh_host_*  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         /usr/sbin/sshd && sleep 1 && ps aux | grep sshd | grep -v grep  0.2s [exit 255]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         mkdir -p /run/sshd && /usr/sbin/sshd && sleep 1 && ps aux | grep sshd | grep -v grep  1.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+**Step 4: Create bare Git repository**
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         mkdir -p /git && cd /git && git init --bare project && chown -R git:git /git && ls -la /git/project  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+**Step 5: Create deployment directories and Nginx document root**
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         mkdir -p /var/www/main /var/www/dev && chown -R git:git /var/www/main /var/www/dev && ls -la /var/www/  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+**Step 6: Create self-signed SSL certificate**
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         mkdir -p /etc/nginx/ssl && openssl req -x509 -nodes -days 365 -newkey rsa:2048 -keyout /etc/nginx/ssl/server.key -out /etc/nginx/ssl/server.crt -subj "/CN=localhost" 2>/dev/null && ls -la /etc/nginx/ssl/  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+**Step 7: Configure Nginx with HTTPS**
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /etc/nginx/sites-available/git-deploy  0.0s [error]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cat > /etc/nginx/sites-available/git-deploy << 'EOF'
+server {
+    listen 8443 ssl;
+    server_name localhost;
+
+    ssl_certificate /etc/nginx/ssl/server.crt;
+    ssl_certificate_key /etc/nginx/ssl/server.key;
+
+    # Serve main branch content at root
+    location / {
+        root /var/www/main;
+        index index.html;
+    }
+
+    # Serve dev branch content at /dev/
+    location /dev/ {
+        alias /var/www/dev/;
+        index index.html;
+    }
+}
+EOF
+ls -la /etc/nginx/sites-available/git-deploy  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+**Step 8: Enable the site and configure Nginx**
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ln -sf /etc/nginx/sites-available/git-deploy /etc/nginx/sites-enabled/git-deploy && ls -la /etc/nginx/sites-enabled/  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         nginx -t 2>&1  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         rm -f /etc/nginx/sites-enabled/default && nginx -t 2>&1  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         nginx && sleep 1 && ps aux | grep nginx | grep -v grep  1.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+**Step 9: Create the post-receive hook**
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cat > /git/project/hooks/post-receive << 'EOF'
+#!/bin/bash
+
+# Deploy directories
+MAIN_DIR="/var/www/main"
+DEV_DIR="/var/www/dev"
+GIT_DIR="/git/project"
+
+while read oldrev newrev refname; do
+    branch=$(echo "$refname" | sed 's|refs/heads/||')
+    
+    if [ "$branch" = "main" ]; then
+        # Deploy main branch
+        git --work-tree="$MAIN_DIR" --git-dir="$GIT_DIR" checkout -f main
+    elif [ "$branch" = "dev" ]; then
+        # Deploy dev branch
+        git --work-tree="$DEV_DIR" --git-dir="$GIT_DIR" checkout -f dev
+    fi
+done
+EOF
+chmod +x /git/project/hooks/post-receive && chown git:git /git/project/hooks/post-receive && ls -la /git/project/hooks/post-receive  0.2s
+⚠️ Connection to provider dropped (ReadTimeout). Reconnecting… (attempt 2/3)
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+**Step 10: Verify the setup and test**
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /home/git/ && ls -la /home/git/.ssh 2>/dev/null || echo "No .ssh directory yet"  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         netstat -tlnp | grep -E "(22|8443)" || ss -tlnp | grep -E "(22|8443)"  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me test the full flow by cloning, creating branches, and pushing:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /tmp && rm -rf test-clone && GIT_SSH_COMMAND="sshpass -p password ssh -o StrictHostKeyChecking=no" git clone git@localhost:/git/project test-clone 2>&1  0.2s [exit 128]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         apt-get update && apt-get install -y sshpass 2>&1 | tail -5  10.0s
+⚠️ Connection to provider dropped (ReadTimeout). Reconnecting… (attempt 2/3)
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /tmp && rm -rf test-clone && GIT_SSH_COMMAND="sshpass -p password ssh -o StrictHostKeyChecking=no" git clone git@localhost:/git/project test-clone 2>&1  0.4s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /tmp/test-clone && git config user.email "test@test.com" && git config user.name "Test User"  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /tmp/test-clone && git checkout -b main && echo "main branch content" > index.html && git add index.html && git commit -m "Add main content" && GIT_SSH_COMMAND="sshpass -p password ssh -o StrictHostKeyChecking=no" git push -u origin main 2>&1  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /tmp/test-clone && git checkout -b dev && echo "dev branch content" > index.html && git add index.html && git commit -m "Add dev content" && GIT_SSH_COMMAND="sshpass -p password ssh -o StrictHostKeyChecking=no" git push -u origin dev 2>&1  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let's verify the deployment:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /var/www/main/ /var/www/dev/  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cat /var/www/main/index.html && echo "---" && cat /var/www/dev/index.html  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let's verify HTTPS access:
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         curl -k https://localhost:8443/index.html  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         curl -k https://localhost:8443/dev/index.html  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let's do a clean test to verify everything works end-to-end:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         rm -rf /var/www/main/* /var/www/dev/* /tmp/test-clone && ls -la /var/www/main/ /var/www/dev/  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /tmp && rm -rf test-repo && GIT_SSH_COMMAND="sshpass -p password ssh -o StrictHostKeyChecking=no" git clone git@localhost:/git/project test-repo 2>&1  0.4s
+⚠️ Connection to provider dropped (ReadTimeout). Reconnecting… (attempt 2/3)
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /tmp/test-repo && git config user.email "test@test.com" && git config user.name "Test User" && git checkout -b main && echo "main branch content" > index.html && git add index.html && git commit -m "Main branch" && GIT_SSH_COMMAND="sshpass -p password ssh -o StrictHostKeyChecking=no" git push -u origin main 2>&1  0.2s
+⚠️ Connection to provider dropped (ReadTimeout). Reconnecting… (attempt 2/3)
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /tmp/test-repo && git checkout -b dev && echo "dev branch content" > index.html && git add index.html && git commit -m "Dev branch" && GIT_SSH_COMMAND="sshpass -p password ssh -o StrictHostKeyChecking=no" git push -u origin dev 2>&1  0.2s [exit 128]
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /tmp/test-repo && git checkout -D dev && git checkout -b dev && echo "dev branch content" > index.html && git add index.html && git commit -m "Dev branch" && GIT_SSH_COMMAND="sshpass -p password ssh -o StrictHostKeyChecking=no" git push -f -u origin dev 2>&1  0.2s [exit 129]
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+</think>
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /tmp/test-repo && git branch -D dev 2>/dev/null; git checkout -b dev && echo "dev branch content" > index.html && git add index.html && git commit -m "Dev branch" && GIT_SSH_COMMAND="sshpass -p password ssh -o StrictHostKeyChecking=no" git push -f -u origin dev 2>&1  0.4s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let's verify both HTTPS endpoints:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         curl -k https://localhost:8443/index.html && echo "" && curl -k https://localhost:8443/dev/index.html  0.2s

@@ -1,0 +1,195 @@
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /app/  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /app/data/  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "import pandas as pd; df = pd.read_parquet('/app/data/train-00000-of-00001.parquet'); print(df.columns.tolist()); print(df.head(2))"  2.5s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "import pandas as pd; df = pd.read_parquet('/app/data/train-00000-of-00001.parquet'); print('Train shape:', df.shape); print('Label distribution:'); print(df['label'].value_counts().sort_index())"  2.4s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "import pandas as pd; df = pd.read_parquet('/app/data/test-00000-of-00001.parquet'); print('Test shape:', df.shape); print('Label distribution:'); print(df['label'].value_counts().sort_index())"  0.6s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "import fasttext; print(fasttext.__version__)"  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         pip install fasttext  2.8s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         pip install fasttext-wheel  1.8s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which g++ && g++ --version  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which clang++ && clang++ --version  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which fasttext  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         apt-get update && apt-get install -y g++  52.4s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         pip install fasttext  26.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "import fasttext; print(fasttext.__version__)"  0.4s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "import fasttext; print(dir(fasttext))"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+
+# Load training data
+train_df = pd.read_parquet('/app/data/train-00000-of-00001.parquet')
+print(f"Train shape: {train_df.shape}")
+
+# Write to fasttext format
+with open('/app/train.txt', 'w') as f:
+    for idx, row in train_df.iterrows():
+        label = row['label']
+        text = row['text']
+        # FastText expects: __label__<label> <text>
+        f.write(f'__label__{label} {text}\n')
+        
+print("Training data written to /app/train.txt")
+
+# Check file size
+import os
+size_mb = os.path.getsize('/app/train.txt') / (1024 * 1024)
+print(f"Train file size: {size_mb:.2f} MB")
+EOF  9.3s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import fasttext
+
+# Train a model with parameters tuned for size and accuracy
+# Using smaller dim and epoch to keep size under 150MB
+model = fasttext.train_supervised(
+    '/app/train.txt',
+    lr=0.1,
+    dim=100,
+    epoch=5,
+    word_ngrams=2,
+    bucket=200000,
+    minn=0,
+    maxn=0,
+    minCount=5,
+    loss='softmax',
+    thread=4,
+    verbose=10
+)
+
+# Save the model
+model.save_model('/app/model.bin')
+
+print("Model trained and saved!")
+EOF  101.5s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import os
+size_mb = os.path.getsize('/app/model.bin') / (1024 * 1024)
+print(f"Model size: {size_mb:.2f} MB")
+EOF  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import fasttext
+import os
+
+# Train a model with reduced parameters to get under 150MB
+model = fasttext.train_supervised(
+    '/app/train.txt',
+    lr=0.1,
+    dim=100,
+    epoch=5,
+    word_ngrams=2,
+    bucket=150000,  # Reduced from 200000
+    minn=0,
+    maxn=0,
+    minCount=5,
+    loss='softmax',
+    thread=4,
+    verbose=10
+)
+
+# Save the model
+model.save_model('/app/model.bin')
+
+size_mb = os.path.getsize('/app/model.bin') / (1024 * 1024)
+print(f"\nModel size: {size_mb:.2f} MB")
+EOF  103.0s
+⚠️ Connection to provider dropped (ReadTimeout). Reconnecting… (attempt 2/3)
+⚠️ Connection to provider dropped (ReadTimeout). Reconnecting… (attempt 3/3)
+❌ Connection to provider failed after 3 attempts. The provider may be experiencing issues — try again in a moment.
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import fasttext
+import os
+
+# Load test data
+test_df = pd.read_parquet('/app/data/test-00000-of-00001.parquet')
+print(f"Test shape: {test_df.shape}")
+
+# Load model
+model = fasttext.load_model('/app/model.bin')
+
+# Prepare test data in fasttext format
+test_lines = []
+for idx, row in test_df.iterrows():
+    label = row['label']
+    text = row['text']
+    test_lines.append(f'__label__{label} {text}')
+
+# Save test file
+with open('/app/test.txt', 'w') as f:
+    f.write('\n'.join(test_lines))
+
+# Evaluate
+result = model.test('/app/test.txt')
+print(f"Test samples: {result[0]}")
+print(f"Precision: {result[1]:.4f}")
+print(f"Recall: {result[2]:.4f}")
+EOF  0.8s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import fasttext
+import os
+
+# Train a model with more epochs to improve accuracy
+# Keep bucket size small to stay under 150MB
+model = fasttext.train_supervised(
+    '/app/train.txt',
+    lr=0.1,
+    dim=100,
+    epoch=10,  # Increased from 5
+    word_ngrams=2,
+    bucket=120000,  # Slightly reduced to stay under 150MB
+    minn=0,
+    maxn=0,
+    minCount=3,  # Reduced from 5 to capture more words
+    loss='softmax',
+    thread=4,
+    verbose=10
+)
+
+# Save the model
+model.save_model('/app/model.bin')
+
+size_mb = os.path.getsize('/app/model.bin') / (1024 * 1024)
+print(f"\nModel size: {size_mb:.2f} MB")
+EOF  199.0s
+⚠️  API call failed (attempt 1/3): BadRequestError [HTTP 400]
+   🔌 Provider: custom  Model: nvidia/MiniMax-M2.5-NVFP4
+   🌐 Endpoint: http://192.168.55.100:30000/v1
+   📝 Error: HTTP 400: Input length (105660 tokens) exceeds the maximum allowed length (102057 tokens). Use a shorter input or enable --allow-auto-truncate.
+   📋 Details: {'object': 'error', 'message': 'Input length (105660 tokens) exceeds the maximum allowed length (102057 tokens). Use a shorter input or enable --allow-auto-truncate.', 'type': 'BadRequestError', 'param': None, 'code': 400}
+⏳ Retrying in 2s (attempt 1/3)...
+⚠️  API call failed (attempt 2/3): BadRequestError [HTTP 400]
+   🔌 Provider: custom  Model: nvidia/MiniMax-M2.5-NVFP4
+   🌐 Endpoint: http://192.168.55.100:30000/v1
+   📝 Error: HTTP 400: Input length (105660 tokens) exceeds the maximum allowed length (102057 tokens). Use a shorter input or enable --allow-auto-truncate.
+   📋 Details: {'object': 'error', 'message': 'Input length (105660 tokens) exceeds the maximum allowed length (102057 tokens). Use a shorter input or enable --allow-auto-truncate.', 'type': 'BadRequestError', 'param': None, 'code': 400}
+⏳ Retrying in 4s (attempt 2/3)...
+⚠️  API call failed (attempt 3/3): BadRequestError [HTTP 400]
+   🔌 Provider: custom  Model: nvidia/MiniMax-M2.5-NVFP4
+   🌐 Endpoint: http://192.168.55.100:30000/v1
+   📝 Error: HTTP 400: Input length (105660 tokens) exceeds the maximum allowed length (102057 tokens). Use a shorter input or enable --allow-auto-truncate.
+   📋 Details: {'object': 'error', 'message': 'Input length (105660 tokens) exceeds the maximum allowed length (102057 tokens). Use a shorter input or enable --allow-auto-truncate.', 'type': 'BadRequestError', 'param': None, 'code': 400}
+⚠️ Max retries (3) exhausted — trying fallback...
+❌ Max retries (3) exceeded. Giving up.
+   💀 Final error: HTTP 400: Input length (105660 tokens) exceeds the maximum allowed length (102057 tokens). Use a shorter input or enable --allow-auto-truncate.
+API call failed after 3 retries: HTTP 400: Input length (105660 tokens) exceeds the maximum allowed length (102057 tokens). Use a shorter input or enable --allow-auto-truncate.
+
+session_id: 20260409_214727_a81720

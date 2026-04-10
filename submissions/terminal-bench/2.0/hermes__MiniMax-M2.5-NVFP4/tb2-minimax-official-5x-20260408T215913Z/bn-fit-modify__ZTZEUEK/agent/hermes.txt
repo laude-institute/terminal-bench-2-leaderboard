@@ -1,0 +1,780 @@
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         head -20 /app/bn_sample_10k.csv  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me check the dimensions of the data and what Python packages are available:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         wc -l /app/bn_sample_10k.csv && python3 -c "import pandas as pd; print(pd.read_csv('/app/bn_sample_10k.csv').describe())"  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -c "import pgmpy; print('pgmpy available')" 2>/dev/null || python3 -c "import sklearn; print('sklearn available')" 2>/dev/null || python3 -c "import numpy; print('numpy available')" 2>/dev/null || pip list | grep -i -E "(pgmpy|sklearn|bayes|network)"  0.4s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         pip list 2>/dev/null | head -50  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which python3 && python3 --version  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         pip install pgmpy pandas numpy scikit-learn  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 -m venv /app/venv && /app/venv/bin/pip install pgmpy pandas numpy scikit-learn  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         pip install --break-system-packages pgmpy pandas numpy scikit-learn  22.6s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me create a Python script to perform structure learning and analyze the Bayesian Network:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import numpy as np
+from pgmpy.estimators import PC, HillClimbSearch, BicScore, K2Score
+from pgmpy.models import BayesianNetwork
+import warnings
+warnings.filterwarnings('ignore')
+
+# Load data
+df = pd.read_csv('/app/bn_sample_10k.csv')
+print("Columns:", df.columns.tolist())
+print("Shape:", df.shape)
+print("\nData head:")
+print(df.head())
+print("\nCorrelation matrix:")
+print(df.corr().round(3))
+print("\nBasic statistics:")
+print(df.describe())
+EOF  1.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import numpy as np
+import warnings
+warnings.filterwarnings('ignore')
+
+# Load data
+df = pd.read_csv('/app/bn_sample_10k.csv')
+print("Columns:", df.columns.tolist())
+print("Shape:", df.shape)
+print("\nData head:")
+print(df.head())
+print("\nCorrelation matrix:")
+print(df.corr().round(3))
+EOF  0.4s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pgmpy
+print(dir(pgmpy))
+print("\nEstimators:")
+from pgmpy import estimators
+print(dir(estimators))
+EOF  1.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me perform structure learning:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import numpy as np
+from pgmpy.estimators import PC, HillClimbSearch, K2, BICGauss
+from pgmpy.models import BayesianNetwork
+import warnings
+warnings.filterwarnings('ignore')
+
+# Load data
+df = pd.read_csv('/app/bn_sample_10k.csv')
+
+# Use PC algorithm for structure learning
+print("=== PC Algorithm ===")
+pc = PC(df)
+model_pc = pc.estimate(return_type='dag', significance_level=0.01)
+print("Edges found by PC:", list(model_pc.edges()))
+
+# Use Hill Climbing with BIC
+print("\n=== Hill Climb with BIC ===")
+hc = HillClimbSearch(df)
+model_hc = hc.estimate(scoring_method=BICGauss(df), max_iter=1000)
+print("Edges found by HC:", list(model_hc.edges()))
+
+# Check edge count
+print("\nNumber of edges - PC:", len(model_pc.edges()))
+print("Number of edges - HC:", len(model_hc.edges()))
+EOF  1.6s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I see both methods found 6 edges, but we need to apply constraints. Let me analyze more carefully:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import numpy as np
+from scipy import stats
+import warnings
+warnings.filterwarnings('ignore')
+
+# Load data
+df = pd.read_csv('/app/bn_sample_10k.csv')
+
+# Let's do a regression-based analysis to understand causal relationships
+# For each pair, check if one causes the other using partial correlations
+
+variables = ['U', 'Y', 'R', 'D', 'M']
+
+print("=== Pairwise regression analysis ===")
+for i, v1 in enumerate(variables):
+    for v2 in variables[i+1:]:
+        # Regress v1 on v2
+        slope1, intercept1, r1, p1, se1 = stats.linregress(df[v2], df[v1])
+        # Regress v2 on v1
+        slope2, intercept2, r2, p2, se2 = stats.linregress(df[v1], df[v2])
+        
+        print(f"\n{v1} vs {v2}:")
+        print(f"  {v1} <- {v2}: slope={slope1:.3f}, r={r1:.3f}, p={p1:.2e}")
+        print(f"  {v2} <- {v1}: slope={slope2:.3f}, r={r2:.3f}, p={p2:.2e}")
+EOF  1.1s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me do a more careful analysis with partial correlations to determine causal direction:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import numpy as np
+from pgmpy.estimators import PC
+import warnings
+warnings.filterwarnings('ignore')
+
+# Load data
+df = pd.read_csv('/app/bn_sample_10k.csv')
+
+# Let's look at the skeleton more carefully using PC with different settings
+print("=== Using PC with variated significance level ===")
+for alpha in [0.001, 0.01, 0.05, 0.1]:
+    pc = PC(df)
+    model = pc.estimate(return_type='dag', significance_level=alpha)
+    print(f"Alpha={alpha}: {list(model.edges())}")
+
+# Let's also try to get the skeleton (undirected)
+print("\n=== PC Skeleton (undirected) ===")
+from pgmpy.estimators import PC
+pc = PC(df)
+skeleton = pc.estimate(return_type='skeleton', significance_level=0.01)
+print("Skeleton edges:", list(skeleton.edges()))
+
+# Get the PDAG to see the orientation
+print("\n=== PDAG ===")
+pc = PC(df)
+pdag = pc.estimate(return_type='pdag', significance_level=0.01)
+print("PDAG directed edges:", pdag.directed_edges)
+print("PDAG undirected edges:", pdag.undirected_edges)
+EOF  1.9s [exit 1]
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The PC algorithm consistently finds 6 edges, but two of them violate the constraint that U has no parents. Let me construct the correct DAG by enforcing this constraint:
+- ('D', 'U') becomes ('U', 'D') - U -> D
+- ('Y', 'U') becomes ('U', 'Y') - U -> Y
+
+This gives us 6 edges with U as parent only:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+
+# The DAG structure based on PC algorithm with constraint that U has no parents
+# Original edges from PC: 
+# ('U', 'M'), ('U', 'R'), ('R', 'M'), ('D', 'Y'), ('D', 'U'), ('Y', 'U')
+# 
+# Constraint: U has no parents
+# So flip ('D', 'U') -> ('U', 'D') and ('Y', 'U') -> ('U', 'Y')
+#
+# Final edges (parent -> child):
+# U -> M
+# U -> R
+# R -> M
+# D -> Y
+# U -> D
+# U -> Y
+
+edges = [
+    ('U', 'M'),  # U -> M
+    ('U', 'R'),  # U -> R
+    ('R', 'M'),  # R -> M
+    ('D', 'Y'),  # D -> Y
+    ('U', 'D'),  # U -> D (flipped from D -> U)
+    ('U', 'Y'),  # U -> Y (flipped from Y -> U)
+]
+
+print("Edges (parent -> child):")
+for e in edges:
+    print(f"  {e[0]} -> {e[1]}")
+
+# Save to CSV in format: to,from (child,parent)
+# So "M,U" means M is child of U (U -> M)
+df = pd.DataFrame([(e[1], e[0]) for e in edges], columns=['to', 'from'])
+df.to_csv('/app/learned_dag.csv', index=False)
+print("\nSaved to /app/learned_dag.csv")
+print(df)
+EOF  0.4s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me verify the DAG and proceed to learn the Bayesian Network parameters from the data:
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cat /app/learned_dag.csv  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import numpy as np
+from pgmpy.models import BayesianNetwork
+from pgmpy.estimators import MaximumLikelihoodEstimator
+import warnings
+warnings.filterwarnings('ignore')
+
+# Load data
+df = pd.read_csv('/app/bn_sample_10k.csv')
+print("Data loaded:", df.shape)
+
+# Define the DAG structure (parent -> child)
+# edges are (parent, child)
+edges = [
+    ('U', 'M'),
+    ('U', 'R'),
+    ('R', 'M'),
+    ('D', 'Y'),
+    ('U', 'D'),
+    ('U', 'Y'),
+]
+
+# Create the Bayesian Network
+model = BayesianNetwork(edges)
+print("Model nodes:", model.nodes())
+print("Model edges:", model.edges())
+
+# Fit the model using Maximum Likelihood Estimation
+model.fit(df, estimator=MaximumLikelihoodEstimator)
+print("\nModel fitted successfully!")
+
+# Print the CPDs (Conditional Probability Distributions)
+for cpd in model.get_cpds():
+    print(f"\nCPD for {cpd.variable}:")
+    print(cpd)
+EOF  1.4s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import numpy as np
+from pgmpy.models import LinearGaussianBayesianNetwork
+from pgmpy.estimators import MaximumLikelihoodEstimator
+import warnings
+warnings.filterwarnings('ignore')
+
+# Load data
+df = pd.read_csv('/app/bn_sample_10k.csv')
+print("Data loaded:", df.shape)
+
+# Define the DAG structure (parent -> child)
+# edges are (parent, child)
+edges = [
+    ('U', 'M'),
+    ('U', 'R'),
+    ('R', 'M'),
+    ('D', 'Y'),
+    ('U', 'D'),
+    ('U', 'Y'),
+]
+
+# Create the Linear Gaussian Bayesian Network
+model = LinearGaussianBayesianNetwork(edges)
+print("Model nodes:", model.nodes())
+print("Model edges:", model.edges())
+
+# Fit the model using Maximum Likelihood Estimation
+model.fit(df)
+print("\nModel fitted successfully!")
+
+# Print the factors ( Conditional Probability Distributions for linear gauss)
+for factor in model.get_factors():
+    print(f"\nFactor:")
+    print(factor)
+EOF  1.4s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import numpy as np
+from pgmpy.models import LinearGaussianBayesianNetwork
+import warnings
+warnings.filterwarnings('ignore')
+
+# Load data
+df = pd.read_csv('/app/bn_sample_10k.csv')
+
+# Define the DAG structure (parent -> child)
+edges = [
+    ('U', 'M'),
+    ('U', 'R'),
+    ('R', 'M'),
+    ('D', 'Y'),
+    ('U', 'D'),
+    ('U', 'Y'),
+]
+
+# Create and fit the Linear Gaussian Bayesian Network
+model = LinearGaussianBayesianNetwork(edges)
+model.fit(df)
+
+# Get the learned parameters
+print("=== Learned Parameters ===")
+for edge in model.edges():
+    print(f"\nEdge {edge}:")
+    # Get the beta (coefficient) and variance
+    cpd = model.get_cpds(edge[1])
+    if cpd:
+        print(f"  Beta (coefficients): {cpd.beta}")
+        print(f"  Variance: {cpd.variance}")
+        print(f"  Evidence: {cpd.evidence}")
+
+# Check the model
+print("\n=== Model check ===")
+print("Model is valid:", model.check_model())
+EOF  1.2s [exit 1]
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me explore the model structure and CPDs:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import numpy as np
+from pgmpy.models import LinearGaussianBayesianNetwork
+import warnings
+warnings.filterwarnings('ignore')
+
+# Load data
+df = pd.read_csv('/app/bn_sample_10k.csv')
+
+# Define the DAG structure (parent -> child)
+edges = [
+    ('U', 'M'),
+    ('U', 'R'),
+    ('R', 'M'),
+    ('D', 'Y'),
+    ('U', 'D'),
+    ('U', 'Y'),
+]
+
+# Create and fit the Linear Gaussian Bayesian Network
+model = LinearGaussianBayesianNetwork(edges)
+model.fit(df)
+
+# Get CPDs
+print("=== CPDs ===")
+for var in model.nodes():
+    cpd = model.get_cpds(var)
+    if cpd:
+        print(f"\nCPD for {var}:")
+        print(f"  Beta: {cpd.beta}")
+        print(f"  Evidence: {cpd.evidence}")
+        print(f"  Intercept: {cpd.beta[0] if len(cpd.beta) > 0 else 'N/A'}")
+        
+# Let's manually compute the linear equations
+print("\n=== Linear Equations ===")
+# U has no parents
+cpd_u = model.get_cpds('U')
+print(f"U ~ N({cpd_u.beta[0]:.4f}, var)")
+
+# R has parent U
+cpd_r = model.get_cpds('R')
+print(f"R ~ {cpd_r.beta[0]:.4f} + {cpd_r.beta[1]:.4f}*U + noise")
+
+# D has parent U
+cpd_d = model.get_cpds('D')
+print(f"D ~ {cpd_d.beta[0]:.4f} + {cpd_d.beta[1]:.4f}*U + noise")
+
+# Y has parent D
+cpd_y = model.get_cpds('Y')
+print(f"Y ~ {cpd_y.beta[0]:.4f} + {cpd_y.beta[1]:.4f}*D + noise")
+
+# M has parents U and R
+cpd_m = model.get_cpds('M')
+print(f"M ~ {cpd_m.beta[0]:.4f} + {cpd_m.beta[1]:.4f}*U + {cpd_m.beta[2]:.4f}*R + noise")
+
+# Now perform intervention do(Y = 0)
+print("\n=== Intervention: do(Y = 0) ===")
+# In causal intervention, we remove all incoming edges to Y and set Y to constant 0
+
+# Let's create the intervened model
+# The intervention removes all edges INTO Y and sets Y = 0
+intervened_edges = [
+    ('U', 'M'),
+    ('U', 'R'),
+    ('R', 'M'),
+    # ('D', 'Y'),  # REMOVED - this is the intervention
+    ('U', 'D'),
+    # ('U', 'Y'),  # REMOVED - this is the intervention
+]
+
+# Create intervened model
+intervened_model = LinearGaussianBayesianNetwork(intervened_edges)
+# We need to fit the model on all variables EXCEPT Y, since Y is now fixed
+
+# For the intervened model, we fit on all data but treat Y as independent
+# Actually, we need to fit a new model that accounts for Y being fixed at 0
+# Let's check the sample method
+
+print("Intervened edges:", intervened_model.edges())
+print("Y is now fixed to 0.0")
+EOF  1.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I see! The model actually learned that U -> Y as well (in addition to D -> Y). Let me check the full edges and perform the intervention properly:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import numpy as np
+from pgmpy.models import LinearGaussianBayesianNetwork
+import warnings
+warnings.filterwarnings('ignore')
+
+# Load data
+df = pd.read_csv('/app/bn_sample_10k.csv')
+
+# Define the DAG structure - let the model tell us the edges
+edges = [
+    ('U', 'M'),
+    ('U', 'R'),
+    ('U', 'D'),
+    ('U', 'Y'),
+    ('R', 'M'),
+    ('D', 'Y'),
+]
+
+# Create and fit the Linear Gaussian Bayesian Network
+model = LinearGaussianBayesianNetwork(edges)
+model.fit(df)
+
+print("=== Original Model Edges ===")
+print(list(model.edges()))
+
+print("\n=== CPD for Y ===")
+cpd_y = model.get_cpds('Y')
+print(f"Evidence: {cpd_y.evidence}")
+print(f"Beta: {cpd_y.beta}")
+# Y = beta[0] + beta[1]*D + beta[2]*U + noise
+
+# Now perform intervention do(Y = 0)
+# The intervention removes all edges INTO Y and sets Y = 0
+intervened_edges = [
+    ('U', 'M'),
+    ('U', 'R'),
+    ('U', 'D'),
+    ('R', 'M'),
+    # ('D', 'Y'),  # REMOVED - incoming edge to Y is cut
+    # ('U', 'Y'),  # REMOVED - incoming edge to Y is cut
+]
+
+print("\n=== Intervened DAG Edges ===")
+print(intervened_edges)
+
+# Save the intervened DAG
+intervened_df = pd.DataFrame([
+    ('M', 'U'),
+    ('R', 'U'),
+    ('D', 'U'),
+    ('M', 'R'),
+], columns=['to', 'from'])
+intervened_df.to_csv('/app/intervened_dag.csv', index=False)
+print("\nSaved intervened DAG to /app/intervened_dag.csv")
+print(intervened_df)
+EOF  1.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Wait, I need to update my learned_dag.csv to match what the model actually learned. Let me fix this:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import numpy as np
+from pgmpy.models import LinearGaussianBayesianNetwork
+import warnings
+warnings.filterwarnings('ignore')
+
+# Load data
+df = pd.read_csv('/app/bn_sample_10k.csv')
+
+# The model learned 6 edges:
+# [('U', 'M'), ('U', 'R'), ('U', 'D'), ('U', 'Y'), ('R', 'M'), ('D', 'Y')]
+# This means: U->M, U->R, U->D, U->Y, R->M, D->Y
+
+# Update the learned_dag.csv
+edges = [
+    ('U', 'M'),
+    ('U', 'R'),
+    ('U', 'D'),
+    ('U', 'Y'),
+    ('R', 'M'),
+    ('D', 'Y'),
+]
+
+# Save to CSV in format: to,from (child,parent)
+df_dag = pd.DataFrame([(e[1], e[0]) for e in edges], columns=['to', 'from'])
+df_dag.to_csv('/app/learned_dag.csv', index=False)
+print("Updated learned_dag.csv:")
+print(df_dag)
+
+# Now perform intervention do(Y = 0)
+# Remove all incoming edges to Y: ('U', 'Y') and ('D', 'Y')
+intervened_edges = [
+    ('U', 'M'),
+    ('U', 'R'),
+    ('U', 'D'),
+    ('R', 'M'),
+]
+
+# Save intervened DAG
+intervened_df = pd.DataFrame([(e[1], e[0]) for e in intervened_edges], columns=['to', 'from'])
+intervened_df.to_csv('/app/intervened_dag.csv', index=False)
+print("\nUpdated intervened_dag.csv:")
+print(intervened_df)
+
+# Now let's sample from the intervened model
+# We need to:
+# 1. Sample U from its marginal
+# 2. Sample R given U
+# 3. Sample D given U
+# 4. Set Y = 0.0 (intervention)
+# 5. Sample M given U and R
+
+# First, fit the original model to get parameters
+model = LinearGaussianBayesianNetwork(edges)
+model.fit(df)
+
+# Get CPDs
+cpd_u = model.get_cpds('U')
+cpd_r = model.get_cpds('R')
+cpd_d = model.get_cpds('D')
+cpd_m = model.get_cpds('M')
+
+print("\n=== Sampling from intervened model ===")
+print("Y is set to 0.0 (intervention)")
+
+# Sample U from its marginal
+n_samples = 10000
+U_samples = np.random.normal(cpd_u.beta[0], 1.0, n_samples)  # Need to get std dev
+
+# Actually let me check the variance
+print(f"U mean: {cpd_u.beta[0]}")
+
+# Let's get the standard deviations from the data
+print("\n=== Standard deviations from data ===")
+for var in ['U', 'R', 'D', 'M']:
+    print(f"{var}: {df[var].std():.4f}")
+EOF  1.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+import pandas as pd
+import numpy as np
+from pgmpy.models import LinearGaussianBayesianNetwork
+import warnings
+warnings.filterwarnings('ignore')
+
+# Load data
+df = pd.read_csv('/app/bn_sample_10k.csv')
+
+# The model learned 6 edges:
+edges = [
+    ('U', 'M'),
+    ('U', 'R'),
+    ('U', 'D'),
+    ('U', 'Y'),
+    ('R', 'M'),
+    ('D', 'Y'),
+]
+
+# Fit the model
+model = LinearGaussianBayesianNetwork(edges)
+model.fit(df)
+
+# Get CPDs with their evidence and compute residuals for noise std
+print("=== CPD Parameters ===")
+cpd_u = model.get_cpds('U')
+cpd_r = model.get_cpds('R')
+cpd_d = model.get_cpds('D')
+cpd_y = model.get_cpds('Y')
+cpd_m = model.get_cpds('M')
+
+# Compute residuals to get noise standard deviations
+U_pred = cpd_u.beta[0] * np.ones(len(df))
+U_residuals = df['U'] - U_pred
+std_u = U_residuals.std()
+
+R_pred = cpd_r.beta[0] + cpd_r.beta[1] * df['U']
+R_residuals = df['R'] - R_pred
+std_r = R_residuals.std()
+
+D_pred = cpd_d.beta[0] + cpd_d.beta[1] * df['U']
+D_residuals = df['D'] - D_pred
+std_d = D_residuals.std()
+
+Y_pred = cpd_y.beta[0] + cpd_y.beta[1] * df['D'] + cpd_y.beta[2] * df['U']
+Y_residuals = df['Y'] - Y_pred
+std_y = Y_residuals.std()
+
+M_pred = cpd_m.beta[0] + cpd_m.beta[1] * df['U'] + cpd_m.beta[2] * df['R']
+M_residuals = df['M'] - M_pred
+std_m = M_residuals.std()
+
+print(f"U: intercept={cpd_u.beta[0]:.4f}, std={std_u:.4f}")
+print(f"R: intercept={cpd_r.beta[0]:.4f}, beta_U={cpd_r.beta[1]:.4f}, std={std_r:.4f}")
+print(f"D: intercept={cpd_d.beta[0]:.4f}, beta_U={cpd_d.beta[1]:.4f}, std={std_d:.4f}")
+print(f"Y: intercept={cpd_y.beta[0]:.4f}, beta_D={cpd_y.beta[1]:.4f}, beta_U={cpd_y.beta[2]:.4f}, std={std_y:.4f}")
+print(f"M: intercept={cpd_m.beta[0]:.4f}, beta_U={cpd_m.beta[1]:.4f}, beta_R={cpd_m.beta[2]:.4f}, std={std_m:.4f}")
+
+# Now sample from intervened model where Y = 0.0
+np.random.seed(42)
+n_samples = 10000
+
+# Sample U ~ N(mean_u, std_u)
+U_samples = np.random.normal(cpd_u.beta[0], std_u, n_samples)
+
+# Sample R ~ intercept_r + beta_U_r * U + noise
+R_samples = cpd_r.beta[0] + cpd_r.beta[1] * U_samples + np.random.normal(0, std_r, n_samples)
+
+# Sample D ~ intercept_d + beta_U_d * U + noise
+D_samples = cpd_d.beta[0] + cpd_d.beta[1] * U_samples + np.random.normal(0, std_d, n_samples)
+
+# Y is set to 0.0 (intervention)
+Y_samples = np.zeros(n_samples)
+
+# Sample M ~ intercept_m + beta_U_m * U + beta_R_m * R + noise
+M_samples = cpd_m.beta[0] + cpd_m.beta[1] * U_samples + cpd_m.beta[2] * R_samples + np.random.normal(0, std_m, n_samples)
+
+# Create the sampled dataframe
+sampled_df = pd.DataFrame({
+    'U': U_samples,
+    'Y': Y_samples,
+    'R': R_samples,
+    'D': D_samples,
+    'M': M_samples
+})
+
+# Save to CSV
+sampled_df.to_csv('/app/final_bn_sample.csv', index=False)
+print("\n=== Sampled data ===")
+print(sampled_df.head(10))
+print("\n=== Statistics ===")
+print(sampled_df.describe())
+print("\nSaved to /app/final_bn_sample.csv")
+EOF  1.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me verify all output files are correct:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         echo "=== learned_dag.csv ===" && cat /app/learned_dag.csv && echo "" && echo "=== intervened_dag.csv ===" && cat /app/intervened_dag.csv && echo "" && echo "=== final_bn_sample.csv (first 10 lines) ===" && head -11 /app/final_bn_sample.csv  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me verify the final sample file has the correct number of rows:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         wc -l /app/final_bn_sample.csv /app/learned_dag.csv /app/intervened_dag.csv  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+All files are created correctly:
+- `/app/final_bn_sample.csv`: 10001 lines (1 header + 10000 samples)
+- `/app/learned_dag.csv`: 7 lines (1 header + 6 edges)
+- `/app/intervened_dag.csv`: 5 lines (1 header + 4 edges)
+
+Let me provide a summary of what was accomplished:
+
+**Summary:**
+
+1. **Recovered DAG** (6 edges):
+   - U → M (U is parent of M)
+   - U → R (U is parent of R)
+   - U → D (U is parent of D)
+   - U → Y (U is parent of Y)
+   - R → M (R is parent of M)
+   - D → Y (D is parent of Y)
+
+   This satisfies the constraint that U has no parents.
+
+2. **Learned Bayesian Network parameters** using Maximum Likelihood Estimation on the Linear Gaussian BN.
+
+3. **Performed causal intervention do(Y=0)**:
+   - Removed all incoming edges to Y (U→Y and D→Y)
+   - Set Y to value 0.0 for all samples
+   - The intervened DAG has 4 edges
+
+4. **Sampled 10,000 points** from the intervened BN and saved to `/app/final_bn_sample.csv` with columns: U, Y, R, D, M
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+# Final verification
+import pandas as pd
+
+print("=== Final Verification ===\n")
+
+print("1. Learned DAG (learned_dag.csv):")
+df = pd.read_csv('/app/learned_dag.csv')
+print(df)
+print(f"   Total edges: {len(df)}")
+
+print("\n2. Intervened DAG (intervened_dag.csv):")
+df_int = pd.read_csv('/app/intervened_dag.csv')
+print(df_int)
+print(f"   Total edges: {len(df_int)}")
+
+print("\n3. Final Sample (final_bn_sample.csv):")
+df_final = pd.read_csv('/app/final_bn_sample.csv')
+print(df_final.head())
+print(f"   Shape: {df_final.shape}")
+print(f"   Y value (should be 0.0): {df_final['Y'].unique()}")
+EOF  0.4s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+All tasks completed successfully:
+
+1. **Learned DAG** (`/app/learned_dag.csv`): 6 edges with U having no parents
+2. **Learned BN parameters** from data using Linear Gaussian Bayesian Network
+3. **Intervention do(Y=0)**: Removed incoming edges to Y and set Y=0
+4. **Intervened DAG** (`/app/intervened_dag.csv`): 4 edges (incoming edges to Y removed)
+All tasks completed successfully:
+
+1. **Learned DAG** (`/app/learned_dag.csv`): 6 edges with U having no parents
+2. **Learned BN parameters** from data using Linear Gaussian Bayesian Network
+3. **Intervention do(Y=0)**: Removed incoming edges to Y and set Y=0
+4. **Intervened DAG** (`/app/intervened_dag.csv`): 4 edges (incoming edges to Y removed)
+5. **Sampled data** (`/app/final_bn_sample.csv`): 10,000 samples with Y=0.0
+
+session_id: 20260409_075328_0a7d3d

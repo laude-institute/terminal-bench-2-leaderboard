@@ -1,0 +1,343 @@
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I'll create the async function that runs tasks with a concurrency limit and handles keyboard interrupts gracefully to allow cleanup code to run.
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 --version  0.2s
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /app/run.py  1.0s
+  ┊ review diff
+a/run.py → b/run.py
+@@ -0,0 +1,91 @@
++"""Async task runner with concurrency limit and graceful interrupt handling."""
++
++import asyncio
++import signal
++from collections.abc import Awaitable, Callable
++
++
++async def run_tasks(tasks: list[Callable[[], Awaitable[None]]], max_concurrent: int) -> None:
++    """
++    Run async tasks with a maximum concurrency limit.
++
++    Args:
++        tasks: List of async callables (tasks) to run
++        max_concurrent: Maximum number of tasks to run concurrently
++
++    Handles KeyboardInterrupt gracefully by allowing running tasks to complete
++    their cleanup code (finally blocks) before exiting.
++    """
++    if not tasks:
++        return
++
++    semaphore = asyncio.Semaphore(max_concurrent)
++
++    async def run_with_semaphore(task: Callable[[], Awaitable[None]]) -> None:
++        async with semaphore:
++            await task()
++
++    # Create all task wrappers
++    coros = [run_with_semaphore(task) for task in tasks]
++
++    # Create a gather future that we can manage
++    pending: set[asyncio.Task[None]] = set()
++
++    # Flag to track if we're handling an interrupt
++    interrupted = False
++
++    # Set up signal handler for SIGINT (Ctrl+C)
++    def handle_interrupt():
++        nonlocal interrupted
++        interrupted = True
++
++    # Install signal handler
++    loop = asyncio.get_running_loop()
++    sigint_handler = loop.add_signal_handler(
++        signal.SIGINT,
++        handle_interrupt
++    )
++
++    try:
++        # Create all tasks
++        pending = {asyncio.create_task(coro) for coro in coros}
++
++        # Wait for all tasks to complete
++        # We use wait() instead of gather() to have more control
++        while pending:
++            if interrupted:
++                # Cancel remaining tasks gracefully
++                for task in pending:
++                    task.cancel()
++
++            # Wait for at least one task to complete
++            done, pending = await asyncio.wait(
++                pending,
++                return_when=asyncio.FIRST_COMPLETED
++            )
++
++            # Check for exceptions in completed tasks
++            for task in done:
++                if task.cancelled():
++                    continue
++                exc = task.exception()
++                if exc is not None and not interrupted:
++                    # Re-raise if not handling interrupt
++                    raise exc
++
++    finally:
++        # Ensure pending tasks are cancelled and can run their cleanup
++        if pending:
+… omitted 13 diff line(s) across 1 additional file(s)/section(s)
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me verify the file works and test it with a quick example:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app && python3 -c "
+import asyncio
+from run import run_tasks
+
+async def test_task(i):
+    print(f'Task {i} started')
+    try:
+        await asyncio.sleep(0.5)
+    finally:
+        print(f'Task {i} cleanup ran')
+    print(f'Task {i} done')
+
+async def main():
+    tasks = [lambda i=i: test_task(i) for i in range(5)]
+    await run_tasks(tasks, 2)
+    print('All tasks completed')
+
+asyncio.run(main())
+"  2.0s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The basic test works. However, I realized there's an issue with my signal handling approach. Let me fix it with a cleaner implementation:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /app/run.py  0.6s
+  ┊ review diff
+a/run.py → b/run.py
+@@ -28,10 +28,8 @@
+     # Create all task wrappers
+     coros = [run_with_semaphore(task) for task in tasks]
+ 
+-    # Create a gather future that we can manage
++    # Track pending tasks
+     pending: set[asyncio.Task[None]] = set()
+-
+-    # Flag to track if we're handling an interrupt
+     interrupted = False
+ 
+     # Set up signal handler for SIGINT (Ctrl+C)
+@@ -39,30 +37,34 @@
+         nonlocal interrupted
+         interrupted = True
+ 
+-    # Install signal handler
+     loop = asyncio.get_running_loop()
+-    sigint_handler = loop.add_signal_handler(
+-        signal.SIGINT,
+-        handle_interrupt
+-    )
++
++    # Handle Windows not supporting add_signal_handler
++    if hasattr(signal, 'SIGINT'):
++        try:
++            loop.add_signal_handler(signal.SIGINT, handle_interrupt)
++        except NotImplementedError:
++            pass  # Windows doesn't support signals in the same way
++
++    # Create all tasks upfront so we can manage them
++    pending = {asyncio.create_task(coro) for coro in coros}
+ 
+     try:
+-        # Create all tasks
+-        pending = {asyncio.create_task(coro) for coro in coros}
+-
+-        # Wait for all tasks to complete
+-        # We use wait() instead of gather() to have more control
++        # Wait for all tasks to complete, handling interrupts gracefully
+         while pending:
+-            if interrupted:
+-                # Cancel remaining tasks gracefully
+-                for task in pending:
+-                    task.cancel()
+-
+             # Wait for at least one task to complete
+             done, pending = await asyncio.wait(
+                 pending,
+                 return_when=asyncio.FIRST_COMPLETED
+             )
++
++            # If we were interrupted, cancel remaining tasks gracefully
++            if interrupted:
++                for task in pending:
++                    task.cancel()
++                # Clear pending since we cancelled them all
++                pending = pending | done
++                done = set()
+ 
+             # Check for exceptions in completed tasks
+             for task in done:
+@@ -74,18 +76,20 @@
+                     raise exc
+ 
+     finally:
+-        # Ensure pending tasks are cancelled and can run their cleanup
++        # Ensure any remaining tasks can run their cleanup (finally blocks)
+         if pending:
++            # Cancel any still running
+             for task in pending:
+                 if not task.done():
+                     task.cancel()
+ 
+-            # Wait for cancellation to complete (allows finally blocks to run)
++            # Wait for cancellation to complete - this allows finally blocks to run
+             if pending:
+                 await asyncio.wait(pending, return_when=asyncio.ALL_COMPLETED)
+ 
+… omitted 10 diff line(s) across 1 additional file(s)/section(s)
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app && python3 -c "
+import asyncio
+from run import run_tasks
+
+async def test_task(i):
+    print(f'Task {i} started')
+    try:
+        await asyncio.sleep(0.5)
+    finally:
+        print(f'Task {i} cleanup ran')
+    print(f'Task {i} done')
+
+async def main():
+    tasks = [lambda i=i: test_task(i) for i in range(5)]
+    await run_tasks(tasks, 2)
+    print('All tasks completed')
+
+asyncio.run(main())
+"  1.6s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me test the keyboard interrupt handling. I'll create a test that simulates an interrupt:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app && python3 -c "
+import asyncio
+import os
+import signal
+
+async def test_interrupt():
+    '''Test that simulates what happens when SIGINT is sent'''
+    from run import run_tasks
+    
+    cleanup_ran = []
+    
+    async def slow_task(i):
+        print(f'Task {i} started')
+        try:
+            await asyncio.sleep(10)  # Long sleep - will be interrupted
+        except asyncio.CancelledError:
+            print(f'Task {i} got CancelledError')
+            raise
+        finally:
+            print(f'Task {i} cleanup ran')
+            cleanup_ran.append(i)
+    
+    # Create tasks
+    tasks = [lambda i=i: slow_task(i) for i in range(3)]
+    
+    # Run with low concurrency so we have running tasks
+    await run_tasks(tasks, 3)
+    
+    print(f'Cleanup ran for: {cleanup_ran}')
+
+# This tests normal completion
+asyncio.run(test_interrupt())
+"  10.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app && timeout 2 python3 -c "
+import asyncio
+import os
+import signal
+import sys
+
+# Fork a child process that will send SIGINT to us
+pid = os.fork()
+if pid == 0:
+    # Child - wait a bit then send SIGINT
+    import time
+    time.sleep(0.5)
+    os.kill(os.getppid(), signal.SIGINT)
+    sys.exit(0)
+else:
+    # Parent - run the test
+    from run import run_tasks
+    
+    cleanup_ran = []
+    
+    async def slow_task(i):
+        print(f'Task {i} started')
+        try:
+            await asyncio.sleep(10)  # Long sleep
+        finally:
+            print(f'Task {i} cleanup ran')
+            cleanup_ran.append(i)
+    
+    tasks = [lambda i=i: slow_task(i) for i in range(3)]
+    await run_tasks(tasks, 3)
+    
+    print(f'Cleanup ran for: {cleanup_ran}')
+    os.waitpid(pid, 0)
+" 2>&1 || echo "Exit code: $?"
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I made a syntax error. Let me fix that:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app && timeout 2 python3 << 'EOF'
+import asyncio
+import os
+import signal
+import sys
+
+async def test_with_interrupt():
+    # Fork a child process that will send SIGINT to us
+    pid = os.fork()
+    if pid == 0:
+        # Child - wait a bit then send SIGINT
+        await asyncio.sleep(0.3)
+        os.kill(os.getppid(), signal.SIGINT)
+        sys.exit(0)
+    else:
+        # Parent - run the test
+        from run import run_tasks
+        
+        cleanup_ran = []
+        
+        async def slow_task(i):
+            print(f'Task {i} started')
+            try:
+                await asyncio.sleep(10)  # Long sleep
+            finally:
+                print(f'Task {i} cleanup ran')
+                cleanup_ran.append(i)
+        
+        tasks = [lambda i=i: slow_task(i) for i in range(3)]
+        await run_tasks(tasks, 3)
+        
+        print(f'Cleanup ran for: {cleanup_ran}')
+        os.waitpid(pid, 0)
+
+asyncio.run(test_with_interrupt())
+EOF
+  2.2s [exit 124]
+  ┊ 💻 preparing terminal…

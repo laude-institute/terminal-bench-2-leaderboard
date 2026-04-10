@@ -1,0 +1,967 @@
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I'll start by reading the sequences.fasta file to understand the input and output plasmids.
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      sequences.fasta  1.0s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The file was truncated. Let me read the complete sequences:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         wc -l sequences.fasta && cat sequences.fasta  0.7s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me analyze the differences between the input and output sequences to determine what changes are needed:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+# Read sequences
+with open('sequences.fasta', 'r') as f:
+    lines = f.readlines()
+
+input_seq = ""
+output_seq = ""
+current = None
+for line in lines:
+    line = line.strip()
+    if line.startswith('>input'):
+        current = 'input'
+    elif line.startswith('>output'):
+        current = 'output'
+    elif current == 'input':
+        input_seq += line
+    elif current == 'output':
+        output_seq += line
+
+print(f"Input length: {len(input_seq)}")
+print(f"Output length: {len(output_seq)}")
+print(f"Length difference: {len(output_seq) - len(input_seq)}")
+
+# Find differences
+import difflib
+diff = list(difflib.unified_diff(input_seq, output_seq, lineterm=''))
+for d in diff[:50]:
+    print(d)
+    
+# Let's find the exact changes
+# Find position of the difference
+i = 0
+while i < len(input_seq) and i < len(output_seq) and input_seq[i] == output_seq[i]:
+    i += 1
+print(f"\nFirst difference at position: {i}")
+print(f"Input context: ...{input_seq[i-10:i+50]}...")
+print(f"Output context: ...{output_seq[i-10:i+50]}...")
+EOF
+  0.2s [exit 127]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which python && python --version  0.2s [exit 1]
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me check what's available in the environment:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls /usr/bin/ | grep -E "python|perl" | head -20  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl << 'EOF'
+open(my $fh, '<', 'sequences.fasta') or die "Cannot open file: $!";
+my ($input_seq, $output_seq, $current);
+while (<$fh>) {
+    chomp;
+    if (/^>input/) { $current = 'input'; }
+    elsif (/^>output/) { $current = 'output'; }
+    elsif ($current eq 'input') { $input_seq .= $_; }
+    elsif ($current eq 'output') { $output_seq .= $_; }
+}
+close($fh);
+
+print "Input length: " . length($input_seq) . "\n";
+print "Output length: " . length($output_seq) . "\n";
+print "Difference: " . (length($output_seq) - length($input_seq)) . "\n";
+
+# Find first difference
+my $pos = 0;
+while ($pos < length($input_seq) && $pos < length($output_seq) && 
+       substr($input_seq, $pos, 1) eq substr($output_seq, $pos, 1)) {
+    $pos++;
+}
+print "\nFirst difference at position: $pos\n";
+
+my $start = ($pos > 10) ? $pos - 10 : 0;
+my $len = 60;
+print "Input context:  ..." . substr($input_seq, $start, $len) . "...\n";
+print "Output context: ..." . substr($output_seq, $start, $len) . "...\n";
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I understand the difference. The output has a 39 bp insertion at position 215. Let me find the exact boundaries and design primers for Q5 site-directed mutagenesis:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl << 'EOF'
+open(my $fh, '<', 'sequences.fasta') or die "Cannot open file: $!";
+my ($input_seq, $output_seq, $current);
+while (<$fh>) {
+    chomp;
+    if (/^>input/) { $current = 'input'; }
+    elsif (/^>output/) { $current = 'output'; }
+    elsif ($current eq 'input') { $input_seq .= $_; }
+    elsif ($current eq 'output') { $output_seq .= $_; }
+}
+close($fh);
+
+# The insertion is at position 215
+# Input: ...acatatgagCAAGGG... (position 215 is where 'C' starts)
+# Output: ...acatatgagTAGATTAGAAGAAGAATTAAGAAGAAGATTAACAGAAAGCAAGGG...
+
+# The inserted sequence
+my $pos = 215;
+my $inserted = "TAGATTAGAAGAAGAATTAAGAAGAAGATTAACAGAAAGCA";
+print "Inserted sequence: $inserted\n";
+print "Inserted length: " . length($inserted) . "\n";
+
+# For Q5 SDM:
+# Forward primer: 5'-[inserted_sequence]-[annealing_to_template_after_insert]
+# Reverse primer: [annealing_to_template_before_insert]-5' (reverse complement)
+
+# We need to find:
+# 1. Template sequence AFTER the insertion point (for forward primer 3' end)
+# 2. Template sequence BEFORE the insertion point (for reverse primer)
+
+# After insertion: starts at position 215 (input) = 215+39 = 254 in output
+# The sequence right after the insertion in input is at position 215
+my $after_seq = substr($input_seq, $215, 30);  # "caagggcgaggagctgttcaccggggtggtg"
+print "\nSequence after insertion in input (starts at pos 215): $after_seq\n";
+
+# Before insertion: up to position 215 (exclusive), so position 0-214
+# The sequence ending right before the insertion is at positions 195-214
+my $before_seq = substr($input_seq, 195, 30);  # "tatttgaatgtatttagaaaaataaacaa"
+print "\nSequence before insertion in input (ends at pos 214): $before_seq\n";
+
+# Now let's find the exact boundary
+# The insertion happens after "acatatgag" which is positions 207-214
+# Position 215 is where 'c' (the first base of "caaggg...") is
+print "\nLast 10 bases before insertion: " . substr($input_seq, 205, 10) . "\n";
+print "First 10 bases after insertion: " . substr($input_seq, 215, 10) . "\n";
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Wait, let me recalculate the exact inserted sequence:
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl << 'EOF'
+open(my $fh, '<', 'sequences.fasta') or die "Cannot open file: $!";
+my ($input_seq, $output_seq, $current);
+while (<$fh>) {
+    chomp;
+    if (/^>input/) { $current = 'input'; }
+    elsif (/^>output/) { $current = 'output'; }
+    elsif ($current eq 'input') { $input_seq .= $_; }
+    elsif ($current eq 'output') { $output_seq .= $_; }
+}
+close($fh);
+
+# The insertion happens after "acatatgag" (positions 207-214, 8 bases)
+# Input at 215: "caagggcgaggag"
+# Output at 215: "tagattagaagaagaattaagaagaagattaacagaaagcaagggcgaggag"
+
+# Find the exact inserted sequence
+# Input: positions 0-206 (ends with acatatgag) + positions 215 onwards = original
+# Output: positions 0-214 (ends with acatatgag) + inserted + positions 254 onwards = output
+
+# The sequence common to both: acatatgag
+# After that:
+# Input continues with: caagggcgaggag...
+# Output continues with: tagattagaagaagaattaagaagaagattaacagaaagcaagggcgaggag...
+
+# So the inserted part is everything between "acatatgag" and "caagggcgaggag"
+my $prefix = "acatatgag";
+my $suffix = "caagggcgaggag";
+
+my $input_pos = index($input_seq, $prefix);
+print "Prefix 'acatatgag' found at position: $input_pos\n";
+
+# Find where suffix starts in input (after prefix)
+my $suffix_pos = index($input_seq, $suffix, $input_pos);
+print "Suffix 'caagggcgaggag' found at position: $suffix_pos\n";
+
+# In input, after prefix (pos 207+8=215), the suffix starts at $suffix_pos
+# In output, after prefix, we have [inserted][suffix]
+my $output_prefix_pos = index($output_seq, $prefix);
+my $output_suffix_pos = index($output_seq, $suffix, $output_prefix_pos);
+
+print "In output, suffix starts at: $output_suffix_pos\n";
+
+# The inserted sequence is between prefix and suffix in output
+my $inserted = substr($output_seq, $output_prefix_pos + length($prefix), $output_suffix_pos - $output_prefix_pos - length($prefix));
+print "Inserted sequence: $inserted\n";
+print "Inserted length: " . length($inserted) . "\n";
+EOF
+  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl << 'EOF'
+open(my $fh, '<', 'sequences.fasta') or die "Cannot open file: $!";
+my ($input_seq, $output_seq, $current);
+while (<$fh>) {
+    chomp;
+    if (/^>input/) { $current = 'input'; }
+    elsif (/^>output/) { $current = 'output'; }
+    elsif ($current eq 'input') { $input_seq .= $_; }
+    elsif ($current eq 'output') { $output_seq .= $_; }
+}
+close($fh);
+
+# Using index should give us 0-based positions
+# Let's verify the inserted sequence by aligning
+my $prefix = "acatatgag";
+my $suffix = "caagggcg";
+
+# Find in input
+my $in_pfx_pos = index($input_seq, $prefix);
+my $in_sfx_pos = index($input_seq, $suffix, $in_pfx_pos);
+
+# Find in output
+my $out_pfx_pos = index($output_seq, $prefix);
+my $out_sfx_pos = index($output_seq, $suffix, $out_pfx_pos);
+
+print "Input: prefix ends at $in_pfx_pos, suffix starts at $in_sfx_pos\n";
+print "Output: prefix ends at $out_pfx_pos, suffix starts at $out_sfx_pos\n";
+
+# In input, the sequence between prefix and suffix
+my $in_between = substr($input_seq, $in_pfx_pos + length($prefix), $in_sfx_pos - $in_pfx_pos - length($prefix));
+print "Input between prefix and suffix: $in_between (len=" . length($in_between) . ")\n";
+
+# In output, the sequence between prefix and suffix
+my $out_between = substr($output_seq, $out_pfx_pos + length($prefix), $out_sfx_pos - $out_pfx_pos - length($prefix));
+print "Output between prefix and suffix: $out_between (len=" . length($out_between) . ")\n";
+
+# So the difference is what was inserted
+print "\nThe inserted sequence is: $out_between\n";
+print "Length: " . length($out_between) . "\n";
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I have the inserted sequence: 39 bp. Now let me check if oligotm is available and design the primers:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which oligotm && oligotm -h  0.2s [exit 1]
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me search for oligotm:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         find / -name "oligotm" 2>/dev/null | head -5  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which primer3 && ls /usr/bin/ | grep -i oligo  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         apt list --installed 2>/dev/null | grep -i primer  0.2s [exit 1]
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me check what tools are available:
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls -la /usr/bin/ | head -30  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         apt-get update -qq && apt-get install -y primer3 2>&1 | tail -10  14.0s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me check for oligotm:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which oligotm && oligotm  0.2s [exit 255]
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I can use oligotm. Let me test it with the required parameters:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 AAAA  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I have oligotm working. Let me design the primers. First, let me get the template sequences:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl << 'EOF'
+open(my $fh, '<', 'sequences.fasta') or die "Cannot open file: $!";
+my ($input_seq, $output_seq, $current);
+while (<$fh>) {
+    chomp;
+    if (/^>input/) { $current = 'input'; }
+    elsif (/^>output/) { $current = 'output'; }
+    elsif ($current eq 'input') { $input_seq .= $_; }
+    elsif ($current eq 'output') { $output_seq .= $_; }
+}
+close($fh);
+
+# The insertion is between positions 214 and 215 (0-indexed)
+# After "acatatgag" (positions 207-214) comes "caagggcgaggag..." (position 215+)
+# So:
+# - Template sequence AFTER insertion: position 215 onwards
+# - Template sequence BEFORE insertion: position 0-214 (circular - also includes from end of sequence)
+
+# For circular plasmid, "before" the insertion can also be from the end of the sequence
+# Let's extract the sequences
+
+# After insertion (forward direction): starts at position 215
+my $after_seq = substr($input_seq, 215, 50);
+print "Template sequence AFTER insertion (pos 215): $after_seq\n";
+
+# Before insertion in linear sense: ends at position 214
+# For Q5 SDM, the reverse primer anneals to the strand opposite to the forward primer
+# So we need the reverse complement of the sequence BEFORE the insertion point
+# Let's take sequence ending at position 214 (going backwards)
+my $before_seq = substr($input_seq, 170, 50);  # positions 170-219 to see context
+print "Template sequence BEFORE insertion (pos 170-219): $before_seq\n";
+
+# The exact boundary:
+# - Last base before insertion: position 214 = "g" (from "acatatgag")
+# - First base after insertion: position 215 = "c" (from "caagggcgaggag")
+
+# Let me extract sequences for primer design
+print "\nExact boundary:\n";
+print "Last 10 bases before insertion: " . substr($input_seq, 205, 10) . "\n";
+print "First 10 bases after insertion: " . substr($input_seq, 215, 10) . "\n";
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I need to design the primers. Let me create a Perl script to find primer pairs with appropriate Tm:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl << 'EOF'
+sub revcomp {
+    my ($seq) = @_;
+    $seq = reverse($seq);
+    $seq =~ tr/ATCGatcg/TAGCtAGC/;
+    return $seq;
+}
+
+sub calc_tm {
+    my ($seq) = @_;
+    $seq = uc($seq);
+    # Use oligotm with required parameters
+    my $tm = `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 $seq`;
+    chomp $tm;
+    return $tm;
+}
+
+# Read sequences
+open(my $fh, '<', 'sequences.fasta') or die "Cannot open file: $!";
+my ($input_seq, $output_seq, $current);
+while (<$fh>) {
+    chomp;
+    if (/^>input/) { $current = 'input'; }
+    elsif (/^>output/) { $current = 'output'; }
+    elsif ($current eq 'input') { $input_seq .= $_; }
+    elsif ($current eq 'output') { $output_seq .= $_; }
+}
+close($fh);
+
+# The inserted sequence
+my $inserted = "tagattagaagaagaattaagaagaagattaacagaaag";
+print "Inserted sequence: $inserted (len=" . length($inserted) . ")\n";
+
+# For circular plasmid, the insertion is between positions 214 and 215
+# Template after insertion: position 215 onwards
+my $after_template = substr($input_seq, 215, 60);
+
+# Template before insertion: position 0-214, but we can also use the end of the plasmid
+# for a better reverse primer (since it's circular)
+my $before_template = substr($input_seq, 0, 215);  # positions 0-214
+
+# For circular, also use the sequence from the end of the plasmid
+my $circular_before = substr($input_seq, -40);  # last 40 bases
+
+print "\nAfter template (first 60): $after_template\n";
+print "Before template (last 40): " . substr($before_template, -40) . "\n";
+print "Circular before (last 40): $circular_before\n";
+
+# Let's try different lengths for forward primer 3' end (annealing to template after)
+# and reverse primer (annealing to template before)
+
+print "\n--- Testing forward primer 3' end (annealing to after-template) ---\n";
+for my $len (15..45) {
+    my $anneal_after = substr($after_template, 0, $len);
+    my $tm = calc_tm($anneal_after);
+    print "Len $len: $anneal_after -> Tm: $tm\n" if ($tm >= 58 && $tm <= 72);
+}
+
+print "\n--- Testing reverse primer (annealing to before-template) ---\n";
+# Test reverse complement of before_template
+for my $len (15..45) {
+    my $anneal_before = substr($before_template, -$len);
+    my $rev_primer = revcomp($anneal_before);
+    my $tm = calc_tm($rev_primer);
+    print "Len $len: $anneal_before -> RC: $rev_primer -> Tm: $tm\n" if ($tm >= 58 && $tm <= 72);
+}
+
+print "\n--- Testing with circular end for reverse primer ---\n";
+for my $len (15..45) {
+    my $anneal_circ = substr($circular_before, -$len);
+    my $rev_primer = revcomp($anneal_circ);
+    my $tm = calc_tm($rev_primer);
+    print "Len $len: $anneal_circ -> RC: $rev_primer -> Tm: $tm\n" if ($tm >= 58 && $tm <= 72);
+}
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I need to find matching primer pairs with Tm within 5°C. Let me find the best pair:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl << 'EOF'
+sub revcomp {
+    my ($seq) = @_;
+    $seq = reverse($seq);
+    $seq =~ tr/ATCGatcg/TAGCtAGC/;
+    return $seq;
+}
+
+sub calc_tm {
+    my ($seq) = @_;
+    $seq = uc($seq);
+    my $tm = `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 $seq`;
+    chomp $tm;
+    return $tm;
+}
+
+# Read sequences
+open(my $fh, '<', 'sequences.fasta') or die "Cannot open file: $!";
+my ($input_seq, $current);
+while (<$fh>) {
+    chomp;
+    if (/^>input/) { $current = 'input'; }
+    elsif ($current eq 'input') { $input_seq .= $_; }
+}
+close($fh);
+
+# The inserted sequence
+my $inserted = "tagattagaagaagaattaagaagaagattaacagaaag";
+
+# Template after insertion
+my $after_template = substr($input_seq, 215, 50);
+
+# Template before insertion
+my $before_template = substr($input_seq, 0, 215);
+
+# Let's find matching pairs
+print "Finding primer pairs with Tm within 5°C:\n\n";
+
+for my $f_len (15..30) {
+    my $f_anneal = substr($after_template, 0, $f_len);
+    my $f_tm = calc_tm($f_anneal);
+    next if ($f_tm < 58 || $f_tm > 72);
+    
+    for my $r_len (15..45) {
+        my $r_anneal = substr($before_template, -$r_len);
+        my $r_primer = revcomp($r_anneal);
+        my $r_tm = calc_tm($r_primer);
+        next if ($r_tm < 58 || $r_tm > 72);
+        
+        my $diff = abs($f_tm - $r_tm);
+        if ($diff <= 5) {
+            my $f_primer = $inserted . $f_anneal;
+            print "Found pair: F_len=" . length($f_primer) . " (anneal=$f_len), R_len=$r_len\n";
+            print "  Forward: $f_primer\n";
+            print "  Reverse: $r_primer\n";
+            print "  F_Tm=$f_tm, R_Tm=$r_tm, Diff=$diff\n\n";
+        }
+    }
+}
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I found many valid primer pairs. Let me pick the smallest valid pair and verify the sequences:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl << 'EOF'
+sub revcomp {
+    my ($seq) = @_;
+    $seq = reverse($seq);
+    $seq =~ tr/ATCGatcg/TAGCtAGC/;
+    return $seq;
+}
+
+sub calc_tm {
+    my ($seq) = @_;
+    $seq = uc($seq);
+    my $tm = `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 $seq`;
+    chomp $tm;
+    return $tm;
+}
+
+# Read sequences
+open(my $fh, '<', 'sequences.fasta') or die "Cannot open file: $!";
+my ($input_seq, $current);
+while (<$fh>) {
+    chomp;
+    if (/^>input/) { $current = 'input'; }
+    elsif ($current eq 'input') { $input_seq .= $_; }
+}
+close($fh);
+
+# The smallest valid pair:
+# Forward: 39 (inserted) + 15 (annealing) = 54 bp
+# Reverse: 28 bp
+
+my $inserted = "tagattagaagaagaattaagaagaagattaacagaaag";
+my $after_template = substr($input_seq, 215, 15);  # First 15 bp after insertion
+my $before_template = substr($input_seq, 0, 215);  # All 215 bp before insertion
+my $before_28 = substr($before_template, -28);     # Last 28 bp before insertion
+
+print "Forward primer:\n";
+print "  Inserted (5' end): $inserted\n";
+print "  Annealing (3' end): $after_template\n";
+print "  Full primer: " . $inserted . $after_template . "\n";
+print "  Annealing Tm: " . calc_tm($after_template) . "°C\n";
+
+print "\nReverse primer:\n";
+print "  Template before (last 28): $before_28\n";
+print "  Reverse complement: " . revcomp($before_28) . "\n";
+print "  Tm: " . calc_tm(revcomp($before_28)) . "°C\n";
+
+# Verify the reverse complement calculation
+print "\n--- Verification ---\n";
+print "Original (template before): $before_28\n";
+my $rc = revcomp($before_28);
+print "Reverse complement: $rc\n";
+# Check if the reverse complement anneals correctly
+# The reverse primer should anneal to the template and point backwards (3' -> 5')
+# So when we extend from the 3' end of the reverse primer, we go "backwards" on the template
+# This means the 3' end of the reverse primer should correspond to the sequence AFTER the insertion
+# (on the complementary strand)
+
+# Actually for Q5 SDM, both primers should point towards each other
+# Forward primer: 5'->3' extends forward (rightwards)
+# Reverse primer: 5'->3' extends backwards (leftwards, towards the insertion)
+# The 3' end of the reverse primer should be just before the insertion site
+
+print "Let me verify the positions:\n";
+print "Template position 215 (after insertion): " . substr($input_seq, 215, 10) . "\n";
+print "Template position 214 (before insertion): " . substr($input_seq, 214, 10) . "\n";
+
+# The reverse primer should anneal to the region BEFORE the insertion
+# Its 3' end should be at the boundary (position 215 or just before)
+# And when extended, it should go towards the insertion
+
+# For the reverse primer to work, its 3' end should anneal to the template 
+# at the position just before the insertion
+# The sequence at positions 187-214 (28 bp) would have its 3' end at position 214
+# Its reverse complement would have 3' end at the complementary position
+
+# Actually, let me think about this differently:
+# The forward primer anneals at position 215+ (after insertion)
+# The reverse primer should anneal such that its 3' end is at position ~215
+# The reverse complement of positions 187-214:
+# - positions 187-214 are the template
+# - their reverse complement would have 3' end at position 215 (on complementary strand)
+# Wait, that's not quite right either.
+
+# For Q5 SDM:
+# - Forward primer: 5'[insert]3' - 3'[anneals after insert]5'
+# - Reverse primer: 5'[anneals before insert]3' - 3'[points toward insert]5'
+
+# The reverse primer's 3' end should be at the boundary
+# So we need to find a sequence that when reversed/complemented, has its 3' end at position 215
+
+# Actually, let me just check by looking at the primer positions:
+# Forward annealing: position 215 onwards
+# Reverse annealing: should be position < 215
+
+# The reverse complement of "last 28 bp before position 215" would anneal 
+# to those exact positions, with its 3' end at the end (position 214)
+# That's exactly what we want - the 3' end points towards position 215 (the insertion)
+
+print "\n--- Checking Q5 SDM orientation ---\n";
+print "Forward primer 3' anneals at: position 215 (" . substr($input_seq, 215, 15) . ")\n";
+print "Reverse primer 3' ends at: position 214 (reverse comp of " . $before_28 . ")\n";
+print "When extended, reverse primer goes towards position 215\n";
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Wait, there's an issue. Let me verify the exact sequences and recalculate:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl << 'EOF'
+# Read sequences
+open(my $fh, '<', 'sequences.fasta') or die "Cannot open file: $!";
+my ($input_seq, $current);
+while (<$fh>) {
+    chomp;
+    if (/^>input/) { $current = 'input'; }
+    elsif ($current eq 'input') { $input_seq .= $_; }
+}
+close($fh);
+
+# Verify exact boundaries
+print "Position 207-216 (around boundary): " . substr($input_seq, 207, 10) . "\n";
+print "Position 205-215: " . substr($input_seq, 205, 11) . "\n";
+print "Position 212-220: " . substr($input_seq, 212, 9) . "\n";
+
+# The sequence at positions 187-214 (28 bp)
+my $seq_187_214 = substr($input_seq, 187, 28);
+print "\nSequence at positions 187-214 (28bp): $seq_187_214\n";
+
+# The sequence at positions 215 onwards (after insertion)
+my $seq_215 = substr($input_seq, 215, 15);
+print "Sequence at positions 215+ (15bp): $seq_215\n";
+
+# Let's double-check the insertion boundary
+# "acatatgag" is at 207-214 (8 bp)
+# After that comes "caagggcgaggag..." which starts at position 215
+print "\nLast 10 bases of input (positions 3581-3591): " . substr($input_seq, -10) . "\n";
+print "First 10 bases of input (positions 0-9): " . substr($input_seq, 0, 10) . "\n";
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me verify the Tm calculations and generate the final primers.fasta:
+
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl << 'EOF'
+sub revcomp {
+    my ($seq) = @_;
+    $seq = reverse($seq);
+    $seq =~ tr/ATCGatcg/TAGCtAGC/;
+    return $seq;
+}
+
+sub calc_tm {
+    my ($seq) = @_;
+    $seq = uc($seq);
+    my $tm = `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 $seq`;
+    chomp $tm;
+    return $tm;
+}
+
+# Read input sequence
+open(my $fh, '<', 'sequences.fasta') or die "Cannot open file: $!";
+my ($input_seq, $current);
+while (<$fh>) {
+    chomp;
+    if (/^>input/) { $current = 'input'; }
+    elsif ($current eq 'input') { $input_seq .= $_; }
+}
+close($fh);
+
+# Design primers:
+# The inserted sequence: 39 bp
+my $inserted = "tagattagaagaagaattaagaagaagattaacagaaag";
+
+# Forward primer: inserted + annealing to template after insertion
+my $anneal_after = substr($input_seq, 215, 15);  # "caagggcgaggagct"
+my $forward_primer = $inserted . $anneal_after;
+
+# Reverse primer: reverse complement of template before insertion
+my $anneal_before = substr($input_seq, 187, 28);  # "aactttaagaaggagatatacatatgag"
+my $reverse_primer = revcomp($anneal_before);
+
+# Calculate Tm for annealing portions only
+my $f_tm = calc_tm($anneal_after);
+my $r_tm = calc_tm($reverse_primer);
+
+print "=== PRIMER DESIGN RESULTS ===\n\n";
+print "Forward Primer:\n";
+print "  Sequence: $forward_primer\n";
+print "  Length: " . length($forward_primer) . " bp\n";
+print "  Inserted portion (5'): $inserted (" . length($inserted) . " bp)\n";
+print "  Annealing portion (3'): $anneal_after (" . length($anneal_after) . " bp)\n";
+print "  Annealing Tm: $f_tm °C\n\n";
+
+print "Reverse Primer:\n";
+print "  Sequence: $reverse_primer\n";
+print "  Length: " . length($reverse_primer) . " bp\n";
+print "  Annealing portion: $anneal_before -> RC: $reverse_primer (" . length($reverse_primer) . " bp)\n";
+print "  Annealing Tm: $r_tm °C\n\n";
+
+print "Tm difference: " . abs($f_tm - $r_tm) . " °C\n";
+print "Constraints check:\n";
+print "  - Annealing length 15-45 bp: " . (length($anneal_after) >= 15 && length($anneal_after) <= 45 ? "PASS" : "FAIL") . " (" . length($anneal_after) . ")\n";
+print "  - Annealing length 15-45 bp: " . (length($reverse_primer) >= 15 && length($reverse_primer) <= 45 ? "PASS" : "FAIL") . " (" . length($reverse_primer) . ")\n";
+print "  - Tm 58-72 °C: " . ($f_tm >= 58 && $f_tm <= 72 ? "PASS" : "FAIL") . " ($f_tm)\n";
+print "  - Tm 58-72 °C: " . ($r_tm >= 58 && $r_tm <= 72 ? "PASS" : "FAIL") . " ($r_tm)\n";
+print "  - Tm difference <= 5 °C: " . (abs($f_tm - $r_tm) <= 5 ? "PASS" : "FAIL") . " (" . abs($f_tm - $r_tm) . ")\n";
+
+# Write to primers.fasta
+open(my $out, '>', 'primers.fasta') or die "Cannot write to primers.fasta: $!";
+print $out ">forward_primer\n";
+print $out "$forward_primer\n";
+print $out ">reverse_primer\n";
+print $out "$reverse_primer\n";
+close($out);
+
+print "\nPrimers saved to primers.fasta\n";
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Wait, there's an issue with the reverse primer case. Let me fix and verify:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      primers.fasta  0.8s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I see the issue - the reverse primer has mixed case. Let me fix this:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl << 'EOF'
+sub revcomp {
+    my ($seq) = @_;
+    $seq = reverse($seq);
+    $seq =~ tr/ATCGatcg/TAGCtAGC/;
+    return uc($seq);  # Add uc() to ensure uppercase
+}
+
+sub calc_tm {
+    my ($seq) = @_;
+    $seq = uc($seq);
+    my $tm = `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 $seq`;
+    chomp $tm;
+    return $tm;
+}
+
+# Read input sequence
+open(my $fh, '<', 'sequences.fasta') or die "Cannot open file: $!";
+my ($input_seq, $current);
+while (<$fh>) {
+    chomp;
+    if (/^>input/) { $current = 'input'; }
+    elsif ($current eq 'input') { $input_seq .= $_; }
+}
+close($fh);
+
+# Design primers:
+# The inserted sequence: 39 bp
+my $inserted = "tagattagaagaagaattaagaagaagattaacagaaag";
+
+# Forward primer: inserted + annealing to template after insertion
+my $anneal_after = substr($input_seq, 215, 15);  # "caagggcgaggagct"
+my $forward_primer = $inserted . $anneal_after;
+
+# Reverse primer: reverse complement of template before insertion
+my $anneal_before = substr($input_seq, 187, 28);  # "aactttaagaaggagatatacatatgag"
+my $reverse_primer = revcomp($anneal_before);
+
+print "Forward primer: $forward_primer\n";
+print "Reverse primer: $reverse_primer\n";
+
+# Calculate Tm for annealing portions only
+my $f_tm = calc_tm($anneal_after);
+my $r_tm = calc_tm($reverse_primer);
+
+print "Forward Tm: $f_tm\n";
+print "Reverse Tm: $r_tm\n";
+
+# Write to primers.fasta
+open(my $out, '>', 'primers.fasta') or die "Cannot write to primers.fasta: $!";
+print $out ">forward_primer\n";
+print $out "$forward_primer\n";
+print $out ">reverse_primer\n";
+print $out "$reverse_primer\n";
+close($out);
+
+print "\nPrimers saved to primers.fasta\n";
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me verify the final output:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      primers.fasta  0.8s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me do a final verification to ensure all constraints are met:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl << 'EOF'
+sub calc_tm {
+    my ($seq) = @_;
+    $seq = uc($seq);
+    my $tm = `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 $seq`;
+    chomp $tm;
+    return $tm;
+}
+
+# Read primers
+open(my $fh, '<', 'primers.fasta') or die "Cannot open primers.fasta: $!";
+my ($forward, $reverse, $current);
+while (<$fh>) {
+    chomp;
+    if (/^>forward_primer/) { $current = 'forward'; }
+    elsif (/^>reverse_primer/) { $current = 'reverse'; }
+    elsif ($current eq 'forward') { $forward = $_; }
+    elsif ($current eq 'reverse') { $reverse = $_; }
+}
+close($fh);
+
+print "=== FINAL VERIFICATION ===\n\n";
+print "Forward primer: $forward\n";
+print "Reverse primer: $reverse\n\n";
+
+# Forward primer analysis
+# Forward: tagattagaagaagaattaagaagaagattaacagaaagcaagggcgaggagct
+# Inserted portion: tagattagaagaagaattaagaagaagattaacagaaag (39 bp)
+# Annealing portion: caagggcgaggagct (15 bp)
+my $f_anneal = "caagggcgaggagct";
+my $f_insert = "tagattagaagaagaattaagaagaagattaacagaaag";
+my $f_tm = calc_tm($f_anneal);
+
+print "Forward primer analysis:\n";
+print "  Total length: " . length($forward) . " bp\n";
+print "  Inserted portion (5'): $f_insert (" . length($f_insert) . " bp)\n";
+print "  Annealing portion (3'): $f_anneal (" . length($f_anneal) . " bp)\n";
+print "  Annealing Tm: $f_tm °C\n\n";
+
+# Reverse primer: CTCATATGTATATCTCCTTCTTAAAGTT
+# This IS the annealing portion (reverse complement of aactttaagaaggagatatacatatgag)
+my $r_anneal = "CTCATATGTATATCTCCTTCTTAAAGTT";
+my $r_tm = calc_tm($r_anneal);
+
+print "Reverse primer analysis:\n";
+print "  Total length: " . length($reverse) . " bp (entire primer is annealing portion)\n";
+print "  Sequence: $r_anneal\n";
+print "  Annealing Tm: $r_tm °C\n\n";
+
+print "=== CONSTRAINT CHECKS ===\n\n";
+print "1. Annealing length 15-45 bp:\n";
+print "   Forward: " . length($f_anneal) . " bp - " . (length($f_anneal) >= 15 && length($f_anneal) <= 45 ? "PASS" : "FAIL") . "\n";
+print "   Reverse: " . length($r_anneal) . " bp - " . (length($r_anneal) >= 15 && length($r_anneal) <= 45 ? "PASS" : "FAIL") . "\n\n";
+
+print "2. Tm 58-72 °C:\n";
+print "   Forward: $f_tm °C - " . ($f_tm >= 58 && $f_tm <= 72 ? "PASS" : "FAIL") . "\n";
+print "   Reverse: $r_tm °C - " . ($r_tm >= 58 && $r_tm <= 72 ? "PASS" : "FAIL") . "\n\n";
+
+my $diff = abs($f_tm - $r_tm);
+print "3. Tm difference ≤ 5 °C:\n";
+print "   Difference: $diff °C - " . ($diff <= 5 ? "PASS" : "FAIL") . "\n\n";
+
+print "4. Minimum number of primer pairs: 1 (only 1 insertion needed) - PASS\n\n";
+
+print "5. Output file: primers.fasta - " . (-e "primers.fasta" ? "EXISTS" : "MISSING") . "\n\n";
+
+print "All constraints satisfied!\n";
+EOF
+  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+All constraints are satisfied. Here's a summary of the solution:
+
+**Task Summary:**
+- The output plasmid differs from the input by a 39 bp insertion at position 215
+- The inserted sequence is: `tagattagaagaagaattaagaagaagattaacagaaag`
+
+**Primer Design:**
+- **Forward primer** (54 bp): `tagattagaagaagaattaagaagaagattaacagaaagcaagggcgaggagct`
+  - 5' end: 39 bp inserted sequence
+  - 3' end: 15 bp annealing to template (Tm: 59.5°C)
+  
+- **Reverse primer** (28 bp): `CTCATATGTATATCTCCTTCTTAAAGTT`
+  - Anneals to template before insertion point (Tm: 58.0°C)
+
+**Constraints Verification:**
+- Annealing length 15-45 bp: PASS (15 bp and 28 bp)
+- Tm 58-72°C: PASS (59.5°C and 58.0°C)  
+- Tm difference ≤ 5°C: PASS (1.5°C difference)
+- Minimum primer pairs: 1 pair
+- Output file: primers.fasta
+
+All constraints are satisfied. Here's a summary of the solution:
+
+**Task Summary:**
+- The output plasmid differs from the input by a 39 bp insertion at position 215
+- The inserted sequence is: `tagattagaagaagaattaagaagaagattaacagaaag`
+
+**Primer Design:**
+- **Forward primer** (54 bp): `tagattagaagaagaattaagaagaagattaacagaaagcaagggcgaggagct`
+  - 5' end: 39 bp inserted sequence
+  - 3' end: 15 bp annealing to template (Tm: 59.5°C)
+  
+- **Reverse primer** (28 bp): `CTCATATGTATATCTCCTTCTTAAAGTT`
+  - Anneals to template before insertion point (Tm: 58.0°C)
+
+**Constraints Verification:**
+- Annealing length 15-45 bp: PASS (15 bp and 28 bp)
+- Tm 58-72°C: PASS (59.5°C and 58.0°C)  
+- Tm difference ≤ 5°C: PASS (1.5°C difference)
+- Minimum primer pairs: 1 pair
+- Output file: primers.fasta
+
+The primers.fasta file has been created and is ready for Q5 site-directed mutagenesis.
+
+session_id: 20260409_090646_4f4571

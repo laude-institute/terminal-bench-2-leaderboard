@@ -1,0 +1,724 @@
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I'll start by reading the sequences.fasta file to understand the input and output plasmids.
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      sequences.fasta  1.0s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The file is truncated. Let me get the complete sequences by reading them separately:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         head -n 500 sequences.fasta | tail -n 498  0.7s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I can see the sequences are truncated. Let me extract the full sequences and compare them to find the differences:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         grep -v "^>" sequences.fasta | head -1 > input_seq.fasta && grep -v "^>" sequences.fasta | tail -n +2 | head -1 > output_seq.fasta && wc -c input_seq.fasta output_seq.fasta  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         diff -u <(cat input_seq.fasta) <(cat output_seq.fasta) | head -100  0.7s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me use a more targeted approach to find the difference location:
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 << 'EOF'
+with open('input_seq.fasta', 'r') as f:
+    input_seq = f.read().strip()
+with open('output_seq.fasta', 'r') as f:
+    output_seq = f.read().strip()
+
+# Find the difference
+# Using a simple approach: find where they first differ
+for i in range(min(len(input_seq), len(output_seq))):
+    if input_seq[i] != output_seq[i]:
+        print(f"First difference at position {i}: input has '{input_seq[i]}', output has '{output_seq[i]}'")
+        # Show context
+        start = max(0, i-20)
+        end = min(len(input_seq), i+60)
+        print(f"Input:  {input_seq[start:i+40]}")
+        print(f"Output: {output_seq[start:i+60]}")
+        break
+else:
+    if len(input_seq) < len(output_seq):
+        print(f"Output is longer by {len(output_seq) - len(input_seq)} bp")
+        print(f"Additional sequence starts: {output_seq[len(input_seq):len(input_seq)+50]}")
+    else:
+        print(f"Input is longer by {len(input_seq) - len(output_seq)} bp")
+EOF
+  0.2s [exit 127]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python << 'EOF'
+with open('input_seq.fasta', 'r') as f:
+    input_seq = f.read().strip()
+with open('output_seq.fasta', 'r') as f:
+    output_seq = f.read().strip()
+
+# Find the difference
+# Using a simple approach: find where they first differ
+for i in range(min(len(input_seq), len(output_seq))):
+    if input_seq[i] != output_seq[i]:
+        print(f"First difference at position {i}: input has '{input_seq[i]}', output has '{output_seq[i]}'")
+        # Show context
+        start = max(0, i-20)
+        end = min(len(input_seq), i+60)
+        print(f"Input:  {input_seq[start:i+40]}")
+        print(f"Output: {output_seq[start:i+60]}")
+        break
+else:
+    if len(input_seq) < len(output_seq):
+        print(f"Output is longer by {len(output_seq) - len(input_seq)} bp")
+        print(f"Additional sequence starts: {output_seq[len(input_seq):len(input_seq)+50]}")
+    else:
+        print(f"Input is longer by {len(input_seq) - len(output_seq)} bp")
+EOF
+  0.2s [exit 127]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which python3 python perl; ls /usr/bin/*py*  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl -e '
+open(F,"input_seq.fasta"); $input = <F>; chomp $input;
+open(F,"output_seq.fasta"); $output = <F>; chomp $output;
+print "Input length: " . length($input) . "\n";
+print "Output length: " . length($output) . "\n";
+
+# Find first difference
+for my $i (0..length($input)-1) {
+    my $in_char = substr($input, $i, 1);
+    my $out_char = substr($output, $i, 1);
+    if ($in_char ne $out_char) {
+        print "First difference at position $i\n";
+        print "Input: " . substr($input, $i-30, 60) . "\n";
+        print "Output: ". substr($output, $i-30, 60) . "\n";
+        exit;
+    }
+}
+if (length($output) > length($input)) {
+    print "Output is longer by " . (length($output)-length($input)) . " bp\n";
+    print "Additional: " . substr($output, length($input), 50) . "\n";
+}
+'  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I see the difference. Let me get more details on the exact changes:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl -e '
+open(F,"input_seq.fasta"); $input = <F>; chomp $input;
+open(F,"output_seq.fasta"); $output = <F>; chomp $output;
+
+# Find the exact inserted sequence
+# First, let me look at the sequences around position 215
+my $pos = 215;
+my $context = 50;
+
+print "Around position $pos:\n";
+print "Input:  " . substr($input, $pos-$context, $context+40) . "\n";
+print "Output: " . substr($output, $pos-$context, $context+80) . "\n";
+print "\n";
+
+# Find what needs to be inserted
+# Input has "catgAGcaa" at position ~250 and output has "catgAGTagatt...". 
+# Let me find the exact inserted sequence
+
+# Find matching sequence after the insertion
+# We need to find where output continues matching input
+for my $i ($pos .. length($input)-1) {
+    my $in_char = substr($input, $i, 1);
+    my $out_char = substr($output, $i+39, 1); # 39 is the insertion length
+    if ($in_char eq $out_char) {
+        print "Sequences re-align at position $i in input (position " . ($i+39) . " in output)\n";
+        print "Inserted sequence: " . substr($output, $pos, 39) . "\n";
+        last;
+    }
+}
+'  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which oligotm  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         apt list --installed 2>/dev/null | grep -i primer; which primer3_core oligotm 2>/dev/null; ls /usr/bin/ | grep -i oligo  0.2s [exit 1]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         apt-cache search primer3 2>/dev/null; apt-cache search oligo 2>/dev/null | head -10  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me check what's available:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         ls /usr/bin/ | head -50; echo "---"; ls /usr/local/bin/ 2>/dev/null | head -20  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         find / -name "oligotm*" -o -name "primer3*" 2>/dev/null | head -20  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me check if I can install primer3 or find an alternative:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         apt-get update 2>/dev/null && apt-cache show primer3 2>/dev/null | head -20  9.0s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         apt-get install -y primer3 2>&1  3.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         which oligotm && oligotm -h 2>&1 | head -20  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         oligotm -h 2>&1  0.2s [exit 255]
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I can use oligotm. Let me verify the command works with the required parameters:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         echo "ATGCATGCATGCATGCATGC" | oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500  0.2s [exit 255]
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         echo "ATGCATGCATGCATGCATGC" | oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 - 2>&1  0.2s [exit 255]
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me try a different command format:
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 ATGCATGCATGC  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The tool works but limits to 36bp. Let me test with 40bp to confirm:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 ATGCATGCATGCATGCATGCATGCATGCATGCATGC  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 ATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGC  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 ATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCAT  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I can work with primers up to 45bp. Let me analyze the insertion and design primers for Q5 SDM.
+
+The task is to insert 39bp ("tagattagaagaagaattaagaagaagattaacagaaag") at position 215. Let me verify the exact location and design the primers:
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl -e '
+open(F,"input_seq.fasta"); $input = <F>; chomp $input;
+open(F,"output_seq.fasta"); $output = <F>; chomp $output;
+
+# The insertion is at position 215
+# Let me look at the context around position 215
+my $pos = 215;
+my $start = $pos - 40; # 40 bp before insertion site
+my $len = 100;
+
+print "Template context (input):\n";
+print substr($input, $start, $len) . "\n";
+print "\n";
+
+# What the output looks like at that position
+print "Output context:\n";
+print substr($output, $start, $len+39) . "\n";
+print "\n";
+
+# The insertion sequence
+print "Insertion sequence: tagattagaagaagaattaagaagaagattaacagaaag\n";
+print "Length: 39 bp\n";
+
+# For Q5 SDM:
+# Forward primer: [insertion sequence][annealing sequence]
+# The annealing portion should anneal to the sequence that follows the insertion
+# In the output, after insertion we have: "agggcgaggag..." (continuing from input position 215)
+
+# Reverse primer: Should anneal to the sequence just before the insertion site
+# That would be the reverse complement of the input sequence around position 215
+# Input at position 205-215: "atatacatatgagcaaggg"
+# But we want the reverse primer to bind to the template and point backwards
+
+# Let me find what sequence the reverse primer should bind to
+# The reverse primer should bind to the sequence immediately BEFORE the insertion site
+# That would be the sequence at input positions 200-215
+
+print "Sequence before insertion (input positions 195-220):\n";
+print substr($input, 195, 25) . "\n";
+
+print "\nSequence after insertion (output positions 215+39=254 onwards):\n";
+print substr($output, 215+39, 30) . "\n";
+'  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl -e '
+$input = `cat input_seq.fasta`;
+chomp $input;
+
+# Let me look at more context
+print "Input sequence around insertion site (positions 180-230):\n";
+print substr($input, 180, 50) . "\n\n";
+
+# I need to find the reverse complement of the sequence before the insertion site
+# The insertion is after position 214 (0-indexed), so the sequence just before is positions 0-214
+
+# For Q5 SDM, reverse primer should anneal to a sequence just before the insertion site
+# and point backwards (towards 5prime end)
+
+# Let me find good annealing sequences
+# Forward primer annealing portion: should anneal to sequence after insertion
+# That is input positions 215 onwards: "caagggcgaggagctgttcaccggggtggtgcccatcctggtcgagctggacggcgacgtaaacggccacaagttcagcgtgtccggcgagggtgagggcgatgccacctacggcaagctgaccctgaagttcatctgcaccacgggcaagctgcccgtgccctggcccaccctcgtgaccaccctgacctacggcgtgcagtgcttcagccgctaccccgaccacatgaagcagcacgacttcttcaagtccgccatgcccgaaggctacgtccaggagcgcaccatcttcttcaaggacgacggcaactacaagacccgcgccgaggtgaagttcgagggcgacaccctggtgaaccgcatcgagctgaagggcatcgacttcaaggaggacggcaacatcctggggcacaagctggagtacaactacaacagccacaacgtctatatcatggccgacaagcagaagaacggcatcaaggtgaacttcaagatccgccacaacatcgaggacggcagcgtgcagctcgccgaccactaccagcagaacacccccatcggcgacggccccgtgctgctgcccgacaaccactatctgagcacccagtccgccctgagcaaagaccccaacgagaagcgcgatcacatggtcctgctggagttcgtgaccgccgccgggatcactctcggcatggacgagctgtacaaaggtagtggctccggtagcggtagcggcagcgactacaaggacgacgacgacaagggttccggttctggttcaggtagtggttcagacaaagactgcgaaatgaagcgcaccaccctggatagccctctgggcaagctggaactgtctgggtgcgaacagggcctgcaccgtatcatcttcctgggcaaaggaacatctgccgccgacgccgtggaagtgcctgccccagccgccgtgctgggcggaccagagccactgatgcaggctaccgcatggctcaacgcctactttcaccagcctgaggccatcgaggagttccctgtgccagcgctgcaccatccagtgttccagcaggagagctttacccgccaggtgctgtggaaactgctgaaagtggtgaagtttggagaggtcatcagctacagccacctggccgccctggccggcaatcccgcagccaccgccgcagtgaaaaccgcactgagcggaaatcccgtgcccattctgatcccctgccaccgggtggtgcagggcgacctggacgtggggggctacgaaggcgggctcgcagttaaagagtggctgctggcccacgagggccacagactgggtaagcctgggctgggttaatgaggatcccgggaattctcgagtaaggttaacctgcaggaggcctttaattaaggtggtgcggccgcgctagcggtcccgggggatcgatccggctgctaacaaagcccgaaaggaagctgagttggctgctgccaccgctgagcaataactagcataaccccttggggcctctaaacgggtcttgaggggttttttgctgaaaggaggaactatatccggaagcttggcactggccgaccggggtcgagcactgactcgctgcgctcggtcgttcggctgcggcgagcggtatcagctcactcaaaggcggtaatacggttatccacagaatcaggggataacgcaggaaagaacatgtgagcaaaaggccagcaaaaggccaggaaccgtaaaaaggccgcgttgctggcgtttttccataggctccgcccccctgacgagcatcacaaaaatcgacgctcaagtcagaggtggcgaaacccgacaggactataaagataccaggcgtttccccctggaagctccctcgtgcgctctcctgttccgaccctgccgcttaccggatacctgtccgcctttctcccttcgggaagcgtggcgctttctcatagctcacgctgtaggtatctcagttcggtgtaggtcgttcgctccaagctgggctgtgtgcacgaaccccccgttcagcccgaccgctgcgccttatccggtaactatcgtcttgagtccaacccgctaagacacgacttatcgccactggcagcagccactggtaacaggattagcagagcgaggtatgtaggcggtgctacagagttcttgaagtggtggcctaactacggctacactagaagaacagtatttggtatctgcgctctgctgaagccagttaccttcggaaaaagagttggtagctcttgatccggcaaacaaaccaccgctggtagcggtggtttttttgtttgcaagcagcagattacgcgcagaaaaaaaggatctcaagaagatcctttgatcttttctacggggtctgacgctcagtggaacgaaaactcacagatccgggattttggtcatgagattatcaaaaaggatcttcacctagatccttttaaattaaaaatgaagttttaaatcaatctaaagtatatatgagtaaacttggtctgacagttaccaatgcttaatcagtgaggcacctatctcagcgatctgtctatttcgttcatccatagttgcctgactccccgtcgtgtagataactacgatacgggagggcttaccatctggccccagtgctgcaatgataccgcgggacccacgctcaccggctccagatttatcagcaataaaccagccagccggaagggccgagcgcagaagtggtcctgcaactttatccgcctccatccagtctattaattgttgccgggaagctagagtaagtagttcgccagttaatagtttgcgcaacgttgttgccattgctacaggcatcgtggtgtcacgctcgtcgtttggtatggcttcattcagctccggttcccaacgatcaaggcgagttacatgatcccccatgttgtgcaaaaaagcggttagctccttcggtcctccgatcgttgtcagaagtaagttggccgcagtgttatcactcatggttatggcagcactgcataattctcttactgtcatgccatccgtaagatgcttttctgtgactggtgagtactcaaccaagtcattctgagaatagtgtatgcggcgaccgagttgctcttgcccggcgtcaatacgggataataccgcgccacatagcagaactttaaaagtgctcatcattggaaaacgttcttcggggcgaaaactctcaaggatcttaccgctgttgagatccagttcgatgtaacccactcgtgcacccaactgatcttcagcatcttttactttcaccagcgtttctgggtgagcaaaaacaggaaggcaaaatgccgcaaaaaagggaataagggcgacacggaaatgttgaatactcat
+
+print "First 50 bp after insertion (input positions 215-264):\n";
+print substr($input, 215, 50) . "\n";
+'  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I understand the structure. Let me design the primers for Q5 SDM:
+
+- Forward primer: 5' non-annealing tail (the 39bp insertion) + annealing portion that binds to sequence AFTER the insertion
+- Reverse primer: Anneals to sequence BEFORE the insertion site (reverse complement)
+
+Let me find suitable annealing sequences and calculate their Tms:
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl -e '
+# Function to calculate reverse complement
+sub revcomp {
+    my ($seq) = @_;
+    $seq = reverse $seq;
+    $seq =~ tr/ATGC/TACG/;
+    return $seq;
+}
+
+$input = `cat input_seq.fasta`;
+chomp $input;
+
+# After insertion: sequence from position 215 onwards
+my $after_seq = substr($input, 215, 100);
+
+# Before insertion: sequence ending at position 214
+my $before_seq = substr($input, 0, 215);
+my $before_last = substr($before_seq, -50); # Last 50 bp before insertion
+
+print "Sequence after insertion (first 60bp from pos 215):\n";
+print $after_seq . "\n\n";
+
+print "Sequence before insertion (last 50bp):\n";
+print $before_last . "\n\n";
+
+# Test some candidate annealing sequences for forward primer
+# We want 15-45 bp that anneal to "caagggcgaggagctgttcacc..."
+print "Testing forward primer annealing portions (bind to after_seq):\n";
+for my $len (15, 20, 25, 30, 35, 40, 45) {
+    my $candidate = substr($after_seq, 0, $len);
+    print "Len $len: $candidate\n";
+}
+print "\n";
+
+# For reverse primer, we need reverse complement of sequence before insertion
+print "Testing reverse primer binding sites (reverse complement of before_seq):\n";
+for my $len (15, 20, 25, 30, 35, 40, 45) {
+    my $candidate = substr($before_last, -$len);
+    my $rev = revcomp($candidate);
+    print "Len $len: $candidate -> RC: $rev\n";
+}
+'  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now let me calculate the Tm for each candidate and find a suitable pair:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl -e '
+sub revcomp {
+    my ($seq) = @_;
+    $seq = reverse $seq;
+    $seq =~ tr/ATGC/TACG/;
+    return $seq;
+}
+
+# Function to get Tm using oligotm
+sub get_tm {
+    my ($seq) = @_;
+    my $tm = `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 $seq 2>/dev/null`;
+    chomp $tm;
+    return $tm;
+}
+
+$input = `cat input_seq.fasta`;
+chomp $input;
+
+# After insertion: sequence from position 215 onwards
+my $after_seq = substr($input, 215, 100);
+
+# Before insertion: last 50bp before position 215
+my $before_last = substr($input, 165, 50);
+
+print "Forward primer annealing portions (bind to after_seq):\n";
+for my $len (15..45) {
+    my $candidate = substr($after_seq, 0, $len);
+    my $tm = get_tm($candidate);
+    next if !$tm;
+    print "Len $len: $candidate\tTm: $tm\n";
+}
+
+print "\nReverse primer binding sites (reverse complement of before_seq):\n";
+for my $len (15..45) {
+    my $candidate = substr($before_last, -$len);
+    my $rc = revcomp($candidate);
+    my $tm = get_tm($rc);
+    next if !$tm;
+    print "Len $len: $rc\tTm: $tm\n";
+}
+'  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I can see the Tm values. Let me find a suitable pair with ΔTm ≤ 5°C:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl -e '
+sub revcomp {
+    my ($seq) = @_;
+    $seq = reverse $seq;
+    $seq =~ tr/ATGC/TACG/;
+    return $seq;
+}
+
+sub get_tm {
+    my ($seq) = @_;
+    my $tm = `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 $seq 2>/dev/null`;
+    chomp $tm;
+    return $tm;
+}
+
+# Forward candidates (Tm 58-72)
+my @fwd = (
+    [15, 59.54, "caagggcgaggagct"],
+    [16, 61.24, "caagggcgaggagctg"],
+    [17, 63.28, "caagggcgaggagctgt"],
+    [18, 63.81, "caagggcgaggagctgtt"],
+    [19, 64.67, "caagggcgaggagctgttc"],
+    [20, 66.29, "caagggcgaggagctgttca"],
+    [21, 67.18, "caagggcgaggagctgttcac"],
+    [22, 69.15, "caagggcgaggagctgttcacc"],
+    [23, 71.14, "caagggcgaggagctgttcaccg"],
+    [24, 72.79, "caagggcgaggagctgttcaccgg"],
+);
+
+# Reverse candidates (Tm 58-72)
+my @rev = (
+    [28, 58.05, "gagtatacatatagaggaagaatttcaa"],
+    [29, 58.41, "gagtatacatatagaggaagaatttcaat"],
+    [30, 58.90, "gagtatacatatagaggaagaatttcaatt"],
+    [31, 59.36, "gagtatacatatagaggaagaatttcaattt"],
+    [32, 60.25, "gagtatacatatagaggaagaatttcaatttg"],
+    [33, 61.36, "gagtatacatatagaggaagaatttcaatttgt"],
+    [34, 61.70, "gagtatacatatagaggaagaatttcaatttgtt"],
+    [35, 62.03, "gagtatacatatagaggaagaatttcaatttgttt"],
+    [36, 62.33, "gagtatacatatagaggaagaatttcaatttgtttt"],
+    [37, 62.14, "gagtatacatatagaggaagaatttcaatttgtttta"],
+    [38, 62.43, "gagtatacatatagaggaagaatttcaatttgttttaa"],
+    [39, 62.60, "gagtatacatatagaggaagaatttcaatttgttttaat"],
+    [40, 62.42, "gagtatacatatagaggaagaatttcaatttgttttaata"],
+    [41, 62.67, "gagtatacatatagaggaagaatttcaatttgttttaataa"],
+    [42, 62.92, "gagtatacatatagaggaagaatttcaatttgttttaataaa"],
+    [43, 63.35, "gagtatacatatagaggaagaatttcaatttgttttaataaag"],
+    [44, 63.99, "gagtatacatatagaggaagaatttcaatttgttttaataaaga"],
+    [45, 64.10, "gagtatacatatagaggaagaatttcaatttgttttaataaagat"],
+);
+
+# Find pairs with delta Tm <= 5
+print "Finding pairs with delta Tm <= 5:\n";
+foreach my $f (@fwd) {
+    foreach my $r (@rev) {
+        my $delta = abs($$f[1] - $$r[1]);
+        if ($delta <= 5) {
+            print "Fwd len $$f[0] Tm $$f[1] + Rev len $$r[0] Tm $$r[1] = Delta $delta\n";
+            print "  Fwd: $$f[2]\n";
+            print "  Rev: $$r[2]\n";
+        }
+    }
+}
+'  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+I found many valid pairs. Let me choose one with a good balance. I'll select forward len 16 (Tm 61.24°C) with reverse len 33 (Tm 61.36°C), with a delta of only 0.12°C.
+
+Let me verify these primers and create the final output:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl -e '
+sub revcomp {
+    my ($seq) = @_;
+    $seq = reverse $seq;
+    $seq =~ tr/ATGC/TACG/;
+    return $seq;
+}
+
+sub get_tm {
+    my ($seq) = @_;
+    my $tm = `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 $seq 2>/dev/null`;
+    chomp $tm;
+    return $tm;
+}
+
+$input = `cat input_seq.fasta`;
+chomp $input;
+
+# The insertion sequence (39 bp)
+my $insertion = "TAGATTAGAAGAAGAATTAAGAAGAAGATTAACAGAAAG";
+
+# Forward primer annealing portion (16 bp) - binds to sequence after insertion
+my $fwd_anneal = "caagggcgaggagctg";
+
+# The full forward primer
+my $fwd_primer = $insertion . $fwd_anneal;
+
+print "Forward primer:\n";
+print "  Full sequence: $fwd_primer\n";
+print "  Length: " . length($fwd_primer) . " bp\n";
+print "  Non-annealing (insertion): $insertion (" . length($insertion) . " bp)\n";
+print "  Annealing portion: $fwd_anneal (" . length($fwd_anneal) . " bp)\n";
+print "  Annealing Tm: " . get_tm($fwd_anneal) . "°C\n\n";
+
+# For reverse primer, I need to find the correct sequence
+# The insertion is after position 214 in the input
+# The sequence before the insertion site should be what binds to the reverse primer
+
+# Let me verify the correct sequence
+# The sequence immediately before insertion site (positions 182-214 is the 33bp before position 215)
+# Let me find what sequence is at positions 182-214
+my $before_insert = substr($input, 182, 33);
+print "Input sequence at positions 182-214: $before_insert\n";
+
+# This should be the reverse complement of what the reverse primer binds to
+# Wait, I think I made an error. Let me recalculate.
+
+# Looking at my earlier analysis:
+# The insertion site is at position 215 (0-indexed)
+# Before the insertion is position 0-214
+# The sequence that the reverse primer anneals to should be the reverse complement of a portion of the sequence BEFORE position 215
+
+# Let me recalculate the exact position
+print "\nInput sequence around insertion site (positions 180-220):\n";
+print substr($input, 180, 40) . "\n";
+
+# The insertion is after position 214 (0-indexed), which is the base at index 214
+# The sequence right before the insertion is the base at index 214
+# Let me get more context
+print "\nLast 50 bases before insertion:\n";
+print substr($input, 165, 50) . "\n";
+
+# Now, for the reverse primer, it should bind to the sequence BEFORE the insertion site
+# and extend backwards (towards 5prime direction)
+# The reverse primer sequence I found is the reverse complement of the sequence before insertion
+
+# Let me verify: my reverse primer candidate is 33 bp
+# I need to find which 33 bp in the input gives this reverse complement
+my $test_rc = "gagtatacatatagaggaagaatttcaatttgt";
+print "Testing: reverse complement of gagtatacatatagaggaagaatttcaatttgt = " . revcomp($test_rc) . "\n";
+
+# This should match a portion of the input before insertion
+# Let me search for this in the input
+my $pos = index($input, revcomp($test_rc));
+print "Found at position: $pos\n";
+'  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me verify the binding positions are correct for Q5 SDM. The primers should overlap properly:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl -e '
+$input = `cat input_seq.fasta`;
+chomp $input;
+
+# Forward primer annealing: positions 215 onwards (16 bp)
+print "Forward annealing binds to input positions 215-230 (16bp):\n";
+print substr($input, 215, 16) . "\n\n";
+
+# Reverse primer annealing: positions 182-214 (33bp)
+# The reverse primer is the reverse complement of this
+print "Reverse annealing binds to input positions 182-214 (33bp):\n";
+print substr($input, 182, 33) . "\n\n";
+
+# Verify they are adjacent/overlapping
+print "These positions are adjacent (reverse ends at 214, fwd starts at 215)\n";
+print "For Q5 SDM, this is fine - the forward primer has the insertion in its 5prime tail\n\n";
+
+# Let me verify the Tm values one more time
+print "Verifying Tm values:\n";
+print "Forward annealing (caagggcgaggagctg): " . `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 caagggcgaggagctg`;
+print "Reverse (gagtatacatatagaggaagaatttcaatttgt): " . `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 gagtatacatatagaggaagaatttcaatttgt`;
+'  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Now I have verified the primers. Let me verify once more that the Tm difference is within 5°C and create the final output file:
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl -e '
+sub get_tm {
+    my ($seq) = @_;
+    my $tm = `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 $seq 2>/dev/null`;
+    chomp $tm;
+    return $tm;
+}
+
+# Final primers
+my $fwd_primer = "TAGATTAGAAGAAGAATTAAGAAGAAGATTAACAGAAAGcaagggcgaggagctg";
+my $fwd_anneal = "caagggcgaggagctg";
+my $rev_primer = "gagtatacatatagaggaagaatttcaatttgt";
+my $rev_anneal = "gagtatacatatagaggaagaatttcaatttgt";
+
+my $fwd_tm = get_tm($fwd_anneal);
+my $rev_tm = get_tm($rev_anneal);
+
+print "Forward Primer:\n";
+print "  Sequence: $fwd_primer\n";
+print "  Total length: " . length($fwd_primer) . " bp\n";
+print "  Annealing portion: $fwd_anneal (" . length($fwd_anneal) . " bp)\n";
+print "  Annealing Tm: $fwd_tm\n\n";
+
+print "Reverse Primer:\n";
+print "  Sequence: $rev_primer\n";
+print "  Total length: " . length($rev_primer) . " bp\n";
+print "  Annealing portion: $rev_anneal (" . length($rev_anneal) . " bp)\n";
+print "  Annealing Tm: $rev_tm\n\n";
+
+print "Summary:\n";
+print "  Forward annealing length: " . length($fwd_anneal) . " bp (required: 15-45 bp) - OK\n";
+print "  Reverse annealing length: " . length($rev_anneal) . " bp (required: 15-45 bp) - OK\n";
+print "  Forward Tm: $fwd_tm (required: 58-72°C) - OK\n";
+print "  Reverse Tm: $rev_tm (required: 58-72°C) - OK\n";
+print "  Tm difference: " . abs($fwd_tm - $rev_tm) . "°C (required: ≤5°C) - OK\n";
+print "  Number of primer pairs: 1\n";
+'  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+All criteria are met. Now let me create the primers.fasta output file:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     primers.fasta  0.4s
+  ┊ review diff
+a/primers.fasta → b/primers.fasta
+@@ -0,0 +1,4 @@
++>forward_primer
++TAGATTAGAAGAAGAATTAAGAAGAAGATTAACAGAAAGcaagggcgaggagctg
++>reverse_primer
++gagtatacatatagaggaagaatttcaatttgt
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+Let me verify the output file:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      primers.fasta  0.8s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The primers.fasta file has been created successfully. Let me do a final summary:
+
+
+
+
+
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         perl -e '
+sub get_tm {
+    my ($seq) = @_;
+    my $tm = `oligotm -tp 1 -sc 1 -mv 50 -dv 2 -n 0.8 -d 500 $seq 2>/dev/null`;
+    chomp $tm;
+    return $tm;
+}
+
+print "=== FINAL PRIMER DESIGN SUMMARY ===\n\n";
+
+print "Task: Insert 39 bp (TAGATTAGAAGAAGAATTAAGAAGAAGATTAACAGAAAG) at position 215\n\n";
+
+my $fwd = "TAGATTAGAAGAAGAATTAAGAAGAAGATTAACAGAAAGcaagggcgaggagctg";
+my $fwd_anneal = "caagggcgaggagctg";
+my $rev = "gagtatacatatagaggaagaatttcaatttgt";
+
+print "Forward Primer:\n";
+print "  Sequence: $fwd\n";
+print "  Annealing: $fwd_anneal (" . length($fwd_anneal) . " bp)\n";
+print "  Tm: " . get_tm($fwd_anneal) . "°C\n\n";
+
+print "Reverse Primer:\n";
+print "  Sequence: $rev\n";
+print "  Annealing: $rev (" . length($rev) . " bp)\n";
+print "  Tm: " . get_tm($rev) . "°C\n\n";
+
+my $fwd_tm = get_tm($fwd_anneal);
+my $rev_tm = get_tm($rev);
+print "Tm difference: " . abs($fwd_tm - $rev_tm) . "°C\n";
+print "Number of primer pairs: 1\n";
+print "\nAll criteria met! Output saved to primers.fasta\n";
+'  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The task is complete. I've designed primers for Q5 site-directed mutagenesis to convert the input plasmid to the output plasmid.
+
+**Summary:**
+- The output plasmid differs from the input by a 39 bp insertion at position 215: `TAGATTAGAAGAAGAATTAAGAAGAAGATTAACAGAAAG`
+- I designed 1 primer pair (minimum needed):
+  - **Forward primer**: `TAGATTAGAAGAAGAATTAAGAAGAAGATTAACAGAAAGcaagggcgaggagctg` (55 bp total, 16 bp annealing)
+  - **Reverse primer**: `gagtatacatatagaggaagaatttcaatttgt` (33 bp)
+
+**Verification:**
+- Forward annealing length: 16 bp (required: 15-45) ✓
+- Reverse annealing length: 33 bp (required: 15-45) ✓
+- Forward Tm: 61.24°C (required: 58-72°C) ✓
+- Reverse Tm: 61.36°C (required: 58-72°C) ✓
+- Tm difference: 0.12°C (required: ≤5°C) ✓
+- Forward primer listed first ✓
+- Minimum primer pairs: 1 ✓
+
+The task is complete. I've designed primers for Q5 site-directed mutagenesis to convert the input plasmid to the output plasmid.
+
+**Summary:**
+- The output plasmid differs from the input by a 39 bp insertion at position 215: `TAGATTAGAAGAAGAATTAAGAAGAAGATTAACAGAAAG`
+- I designed 1 primer pair (minimum needed):
+  - **Forward primer**: `TAGATTAGAAGAAGAATTAAGAAGAAGATTAACAGAAAGcaagggcgaggagctg` (55 bp total, 16 bp annealing)
+  - **Reverse primer**: `gagtatacatatagaggaagaatttcaatttgt` (33 bp)
+
+**Verification:**
+- Forward annealing length: 16 bp (required: 15-45) ✓
+- Reverse annealing length: 33 bp (required: 15-45) ✓
+- Forward Tm: 61.24°C (required: 58-72°C) ✓
+- Reverse Tm: 61.36°C (required: 58-72°C) ✓
+- Tm difference: 0.12°C (required: ≤5°C) ✓
+- Forward primer listed first ✓
+- Minimum primer pairs: 1 ✓
+
+The output has been saved to `primers.fasta`.
+
+session_id: 20260409_140011_587266

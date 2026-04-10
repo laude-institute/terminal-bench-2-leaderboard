@@ -1,0 +1,250 @@
+  ┊ 🔎 preparing search_files…
+  ┊ 🔎 find      BaseTerminal  1.0s
+  ┊ 🔎 preparing search_files…
+  ┊ 🔎 find      *.py  0.4s
+  ┊ 📖 preparing read_file…
+  ┊ 📖 read      ./base_terminal.py  0.8s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         python3 --version && pip3 list  1.0s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         pip3 install pexpect  1.4s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         mkdir -p /app  0.2s
+  ┊ ✍️ preparing write_file…
+  ┊ ✍️  write     /app/headless_terminal.py  0.6s
+  ┊ review diff
+a/headless_terminal.py → b/headless_terminal.py
+@@ -0,0 +1,121 @@
++"""
++HeadlessTerminal implementation using pexpect for PTY management.
++"""
++
++import pexpect
++import time
++from base_terminal import BaseTerminal
++
++
++class HeadlessTerminal(BaseTerminal):
++    """
++    A headless terminal implementation that provides a simple Python interface
++    to send keys to an interactive bash shell.
++    """
++    
++    def __init__(self, rows: int = 24, cols: int = 80):
++        """
++        Initialize the headless terminal with an interactive bash shell.
++        
++        Args:
++            rows: Number of rows in the terminal (default: 24)
++            cols: Number of columns in the terminal (default: 80)
++        """
++        self.rows = rows
++        self.cols = cols
++        
++        # Start an interactive bash shell that sources startup files
++        # Use -i for interactive mode and source .bashrc via -l
++        self.process = pexpect.spawn(
++            '/bin/bash',
++            args=['-i'],  # Interactive mode
++            dimensions=(rows, cols),
++            encoding='utf-8'
++        )
++        
++        # Wait briefly for the shell to initialize
++        time.sleep(0.1)
++    
++    def send_keystrokes(self, keystrokes: str, wait_sec: float = 0.0) -> None:
++        """
++        Sends keystrokes to the terminal.
++        
++        This method sends the given keystrokes to the interactive bash shell.
++        It supports special characters like \\x03 for Ctrl+C, \\n for Enter, etc.
++        
++        Args:
++            keystrokes: The keystrokes to send to the terminal.
++            wait_sec: The number of seconds to wait for the command to complete.
++        """
++        if self.process is None or not self.process.isalive():
++            raise RuntimeError("Terminal process is not running")
++        
++        # Send the keystrokes to the terminal
++        self.process.send(keystrokes)
++        
++        # Wait if requested
++        if wait_sec > 0:
++            time.sleep(wait_sec)
++    
++    def read_output(self, timeout: float = 0.1) -> str:
++        """
++        Read available output from the terminal.
++        
++        Args:
++            timeout: Maximum time to wait for output (default: 0.1 seconds)
++            
++        Returns:
++            The output string read from the terminal, or empty string if no output.
++        """
++        if self.process is None or not self.process.isalive():
++            return ""
++        
++        try:
++            # Read whatever is available without blocking too long
++            self.process.expect(pexpect.TIMEOUT, timeout=timeout)
++        except pexpect.TIMEOUT:
++            pass
++        
+… omitted 43 diff line(s) across 1 additional file(s)/section(s)
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app && python3 -c "
+from headless_terminal import HeadlessTerminal
+
+# Test 1: Create terminal and send a simple command
+with HeadlessTerminal() as term:
+    # Send 'echo hello' command
+    term.send_keystrokes('echo hello world\n', wait_sec=0.5)
+    output = term.read_output(timeout=0.5)
+    print('Test 1 - Simple command:')
+    print(repr(output))
+    print()
+
+# Test 2: Test Ctrl+C (interrupt)
+with HeadlessTerminal() as term:
+    # Start a long-running command
+    term.send_keystrokes('sleep 100\n', wait_sec=0.2)
+    # Send Ctrl+C to interrupt
+    term.send_keystrokes('\x03', wait_sec=0.3)  # Ctrl+C
+    output = term.read_output(timeout=0.5)
+    print('Test 2 - Ctrl+C:')
+    print(repr(output))
+    print()
+
+# Test 3: Test that interactive programs work
+with HeadlessTerminal() as term:
+    # Send a command and check response
+    term.send_keystrokes('pwd\n', wait_sec=0.3)
+    output = term.read_output(timeout=0.3)
+    print('Test 3 - pwd command:')
+    print(repr(output))
+    print()
+
+print('All tests passed!')
+"  3.6s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app && python3 -c "
+from headless_terminal import HeadlessTerminal
+import os
+
+# Create a test .bashrc file with a test alias/variable
+bashrc_path = os.path.expanduser('~/.bashrc')
+with open(bashrc_path, 'a') as f:
+    f.write('\nexport HEADLESS_TEST_VAR=terminal_bench_success\n')
+
+# Test sourcing of .bashrc
+with HeadlessTerminal() as term:
+    # Check if the variable is set (bash -i should source .bashrc)
+    term.send_keystrokes('echo \$HEADLESS_TEST_VAR\n', wait_sec=0.5)
+    output = term.read_output(timeout=0.5)
+    print('Test - bashrc sourcing:')
+    print(repr(output))
+    if 'terminal_bench_success' in output:
+        print('SUCCESS: .bashrc was sourced!')
+    else:
+        print('Note: Variable may not be visible in echo due to subshell')
+"  1.4s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app && python3 -c "
+from headless_terminal import HeadlessTerminal
+
+# Test various modifier keys
+with HeadlessTerminal() as term:
+    # Test Ctrl+C (\\x03)
+    term.send_keystrokes('sleep 100 &\n', wait_sec=0.2)
+    term.send_keystrokes('kill %1\n', wait_sec=0.2)
+    output = term.read_output(timeout=0.3)
+    print('Test - kill command:')
+    print(repr(output))
+    print()
+    
+    # Test Ctrl+Z (\\x1a) - suspend
+    term.send_keystrokes('cat\n', wait_sec=0.2)
+    term.send_keystrokes('\x1a', wait_sec=0.2)  # Ctrl+Z
+    output = term.read_output(timeout=0.3)
+    print('Test - Ctrl+Z (suspend):')
+    print(repr(output))
+    print()
+    
+    # Test Enter key (\\n)
+    term.send_keystrokes('\n', wait_sec=0.2)
+    output = term.read_output(timeout=0.3)
+    print('Test - Enter key:')
+    print(repr(output))
+    print()
+
+# Test interactive program - using 'read' built-in
+with HeadlessTerminal() as term:
+    term.send_keystrokes('read -p \"Enter value: \" VAR; echo \"Got: \$VAR\"\n', wait_sec=0.3)
+    # The program is waiting for input
+    term.send_keystrokes('test_input\n', wait_sec=0.3)
+    output = term.read_output(timeout=0.5)
+    print('Test - Interactive read:')
+    print(repr(output))
+    if 'Got: test_input' in output:
+        print('SUCCESS: Interactive program works!')
+    
+print('All modifier key tests completed!')
+"  6.0s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app && python3 -c "from headless_terminal import HeadlessTerminal; print('Import successful!')"  0.2s
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         cd /app && python3 -c "
+from headless_terminal import HeadlessTerminal
+from base_terminal import BaseTerminal
+import inspect
+
+# Check it's a subclass of BaseTerminal
+print('Is subclass of BaseTerminal:', issubclass(HeadlessTerminal, BaseTerminal))
+
+# Check it has the required method
+print('Has send_keystrokes method:', hasattr(HeadlessTerminal, 'send_keystrokes'))
+
+# Check the method signature
+sig = inspect.signature(HeadlessTerminal.send_keystrokes)
+print('Method signature:', sig)
+
+print('All verification checks passed!')
+"  0.2s
+
+╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮
+The implementation is complete. Here's a summary:
+
+**HeadlessTerminal** - created at `/app/headless_terminal.py`
+
+Features implemented:
+- **Interactive bash shell**: Uses `bash -i` to start an interactive shell that sources `~/.bashrc`
+- **Modifier keys support**: Works with control characters like `\x03` (Ctrl+C), `\x1a` (Ctrl+Z), etc.
+- **Interactive programs**: Tested with `read` built-in, background jobs, `cat`, etc.
+- **Proper import**: Can be imported as `from headless_terminal import HeadlessTerminal`
+- **Extends BaseTerminal**: Implements the required `send_keystrokes(keystrokes, wait_sec)` method
+
+Dependencies installed:
+- `pexpect` - for PTY/process management
+- `ptyprocess` - dependency of pexpect
+
+The implementation is complete. Here's a summary:
+
+**HeadlessTerminal** - created at `/app/headless_terminal.py`
+
+Features implemented:
+- **Interactive bash shell**: Uses `bash -i` to start an interactive shell that sources `~/.bashrc`
+- **Modifier keys support**: Works with control characters like `\x03` (Ctrl+C), `\x1a` (Ctrl+Z), etc.
+- **Interactive programs**: Tested with `read` built-in, background jobs, `cat`, etc.
+- **Proper import**: Can be imported as `from headless_terminal import HeadlessTerminal`
+- **Extends BaseTerminal**: Implements the required `send_keystrokes(keystrokes, wait_sec)` method
+
+Dependencies installed:
+- `pexpect` - for PTY/process management
+- `ptyprocess` - dependency of pexpect
+
+The implementation uses pexpect to spawn a pseudo-terminal running an interactive bash shell. The `send_keystrokes` method sends raw keystrokes directly to the PTY, allowing full control including special characters for modifier keys.
+
+session_id: 20260409_144921_35fd1a
